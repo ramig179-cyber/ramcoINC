@@ -1,0 +1,43 @@
+{
+  "name": "delivery-os",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "dev": "node --watch --env-file-if-exists=.env server/index.ts --dev",
+    "start": "node --env-file-if-exists=.env server/index.ts",
+    "build": "vite build --configLoader native",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "node --test tests/*.test.ts",
+    "test:browser": "node --test tests/browser.e2e.ts"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.5.2",
+    "express": "^5.2.1",
+    "helmet": "^8.1.0",
+    "jsqr": "^1.4.0",
+    "lucide-react": "^0.562.0",
+    "pdf-lib": "^1.17.1",
+    "qrcode": "^1.5.4",
+    "react": "^19.2.4",
+    "react-dom": "^19.2.4",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.3",
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.10.13",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.2.13",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.1.4",
+    "eslint": "^9.39.3",
+    "playwright-core": "^1.58.2",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.56.1",
+    "vite": "^7.3.1"
+  },
+  "packageManager": "pnpm@11.25.0"
+}

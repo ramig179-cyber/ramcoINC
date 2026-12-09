@@ -1,0 +1,229 @@
+import { useEffect, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
+import { ArrowDown, ArrowRight, ArrowUp, Camera, ChevronRight, MapPin, Navigation, Plus, ScanLine, Truck, X } from 'lucide-react'
+import { localDate } from '../shared/config.ts'
+import type { DispatchOptions, Order, Route, ScanMode, ScanPreview, ScanResult } from '../shared/domain.ts'
+import { api, displayDate, useData } from './client.ts'
+import { Badge, Busy, Empty, ErrorNote, Success, useLanguage } from './ui.tsx'
+
+export function Dispatch({ refresh, change, openOrder }: { refresh: number; change: () => void; openOrder: (id: string) => void }) {
+  const { t, lang } = useLanguage()
+  const { data: routes = [], loading, error } = useData<Route[]>('/routes', refresh, 15_000)
+  const { data: options, error: optionsError } = useData<DispatchOptions>('/dispatch-options', refresh)
+  const { data: orders = [] } = useData<Order[]>('/orders', refresh, 15_000)
+  const [selected, select] = useState('')
+  const [composing, compose] = useState(false)
+  const [orderId, setOrderId] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [actionError, setActionError] = useState<unknown>()
+  const route = routes.find(route => route.id === selected) ?? routes[0]
+  const unassigned = orders.filter(order => order.status === 'accepted')
+  async function run(action: () => Promise<void>) {
+    if (busy) return
+    setBusy(true); setActionError(undefined)
+    try { await action(); change() } catch (error) { setActionError(error) } finally { setBusy(false) }
+  }
+  function create(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const fields = Object.fromEntries(new FormData(event.currentTarget))
+    void run(async () => {
+      const created = await api<{ id: string }>('/routes', 'POST', fields)
+      select(created.id); compose(false)
+    })
+  }
+  const routePath = '/routes/' + route?.id
+  return <>
+    <div className="page-title"><div><h1>{t('Dispatch', 'Répartition')}</h1><p>{t('Assign trucks and drivers, sequence stops, and publish routes.', 'Affectez les camions et les chauffeurs, ordonnez les arrêts et publiez les tournées.')}</p></div>
+      <button className="button primary" onClick={() => compose(!composing)}><Plus size={19} />{t('New route', 'Nouvelle tournée')}</button>
+    </div>
+    <ErrorNote error={actionError || error || optionsError} />
+    {composing && <form className="panel form-section stack-panel" onSubmit={create}><h2>{t('Create a route', 'Créer une tournée')}</h2>
+      <div className="fields two"><label className="field">{t('Route name', 'Nom de la tournée')}<input name="name" required maxLength={80} /></label>
+        <label className="field">{t('Route date', 'Date de la tournée')}<input type="date" name="service_date" defaultValue={localDate()} required /></label></div>
+      <div className="fields two"><label className="field">{t('Truck', 'Camion')}<select name="vehicle_id" aria-label={t('Truck', 'Camion')} required defaultValue=""><option value="">{t('Select truck', 'Choisir un camion')}</option>{options?.vehicles.map(vehicle => <option value={vehicle.id} key={vehicle.id}>{vehicle.name}</option>)}</select></label>
+        <label className="field">{t('Driver', 'Chauffeur')}<select name="driver_id" aria-label={t('Driver', 'Chauffeur')} required defaultValue=""><option value="">{t('Select driver', 'Choisir un chauffeur')}</option>{options?.drivers.map(driver => <option value={driver.id} key={driver.id}>{driver.name}</option>)}</select></label></div>
+      <div className="actions"><button className="button primary" disabled={busy}>{t('Create route', 'Créer la tournée')}</button><button className="button outline" type="button" onClick={() => compose(false)}>{t('Cancel', 'Annuler')}</button></div>
+    </form>}
+    <div className="split-layout">
+      <section className="panel route-list"><div className="panel-head"><h2>{t('Routes', 'Tournées')} <span className="count">{routes.length}</span></h2></div>
+        {loading && !routes.length ? <Busy /> : !routes.length ? <Empty title={t('No routes yet', 'Aucune tournée')} /> :
+          routes.map(item => <button className={'route-list-button' + (route?.id === item.id ? ' selected' : '')} key={item.id}
+            aria-pressed={route?.id === item.id} onClick={() => { select(item.id); setOrderId(''); setActionError(undefined) }}>
+            <span><strong>{item.name}</strong><small>{displayDate(item.service_date, lang)} · {item.vehicle}</small></span><ChevronRight size={17} /></button>)}
+      </section>
+      {route && <section className="panel form-section">
+        <div className="section-title"><div><h2>{route.name}</h2><p>{route.vehicle} · {route.driver} · {displayDate(route.service_date, lang)}</p></div><Badge status={route.status} /></div>
+        {route.status === 'draft' && <form className="action-form" onSubmit={event => {
+          event.preventDefault()
+          void run(async () => { await api(routePath + '/stops', 'POST', { order_id: orderId }); setOrderId('') })
+        }}><label className="field">{t('Unassigned delivery', 'Livraison sans tournée')}<select aria-label={t('Unassigned delivery', 'Livraison sans tournée')} value={orderId} required onChange={e => setOrderId(e.target.value)}>
+          <option value="">{t('Select a delivery', 'Choisir une livraison')}</option>{unassigned.map(order => <option value={order.id} key={order.id}>{order.reference} · {order.city} · {order.recipient}</option>)}
+        </select></label><button className="button outline" disabled={busy || !orderId}><Plus size={17} />{t('Add stop', 'Ajouter un arrêt')}</button></form>}
+        {route.stops.length ? <ol className="stop-list">{route.stops.map((stop, index) => <li key={stop.id}>
+          <span className="stop-number">{index + 1}</span><div className="stop-copy"><button className="row-link" onClick={() => openOrder(stop.order_id)}>{stop.reference} · {stop.recipient}</button>
+            <span>{stop.street}, {stop.city} · {stop.pieces} {t('pieces', 'colis')}</span></div>
+          {route.status === 'draft' ? <div className="stop-tools">
+            <button className="icon-button" aria-label={t('Move stop up', 'Monter l’arrêt')} disabled={busy || index === 0} onClick={() => void run(async () => { await api(routePath + '/stops/' + stop.id, 'PATCH', { direction: 'up' }) })}><ArrowUp size={17} /></button>
+            <button className="icon-button" aria-label={t('Move stop down', 'Descendre l’arrêt')} disabled={busy || index === route.stops.length - 1} onClick={() => void run(async () => { await api(routePath + '/stops/' + stop.id, 'PATCH', { direction: 'down' }) })}><ArrowDown size={17} /></button>
+            <button className="icon-button" aria-label={t('Remove stop', 'Retirer l’arrêt')} disabled={busy} onClick={() => void run(async () => { await api(routePath + '/stops/' + stop.order_id, 'DELETE') })}><X size={17} /></button>
+          </div> : <Badge status={stop.status} />}
+        </li>)}</ol> : <Empty title={t('No stops yet', 'Aucun arrêt')} />}
+        {route.status === 'draft' && <button className="button primary" disabled={busy || !route.stops.length}
+          onClick={() => void run(async () => { await api(routePath + '/publish', 'POST') })}>{t('Publish route', 'Publier la tournée')} <ArrowRight size={18} /></button>}
+      </section>}
+    </div>
+  </>
+}
+
+function CameraScanner({ detected }: { detected: (code: string) => void }) {
+  const { t } = useLanguage()
+  const video = useRef<HTMLVideoElement>(null)
+  const stream = useRef<MediaStream | null>(null)
+  const frame = useRef(0)
+  const generation = useRef(0)
+  const [cameraState, setCameraState] = useState<'off' | 'opening' | 'on'>('off')
+  const [error, setError] = useState<'secure' | 'permissions' | null>(null)
+
+  useEffect(() => () => {
+    generation.current++
+    cancelAnimationFrame(frame.current)
+    stream.current?.getTracks().forEach(track => track.stop())
+  }, [])
+
+  function stop() {
+    generation.current++
+    cancelAnimationFrame(frame.current)
+    stream.current?.getTracks().forEach(track => track.stop())
+    stream.current = null
+    if (video.current) video.current.srcObject = null
+    setCameraState('off')
+  }
+
+  async function start() {
+    setError(null)
+    if (!navigator.mediaDevices?.getUserMedia) { setError('secure'); return }
+    const current = ++generation.current
+    setCameraState('opening')
+    try {
+      const media = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 960 } }, audio: false })
+      if (current !== generation.current || !video.current) {
+        media.getTracks().forEach(track => track.stop())
+        return
+      }
+      stream.current = media
+      const { default: decodeQr } = await import('jsqr')
+      if (generation.current !== current || !video.current) return
+      const element = video.current
+      element.srcObject = media
+      await element.play()
+      if (generation.current !== current) return
+      setCameraState('on')
+      const canvas = document.createElement('canvas')
+      const context = canvas.getContext('2d', { willReadFrequently: true })
+      let lastFrame = 0
+      function read(time: number) {
+        if (generation.current !== current) return
+        if (context && element.readyState >= 2 && element.videoWidth && time - lastFrame > 120) {
+          lastFrame = time
+          canvas.width = Math.min(element.videoWidth, 760)
+          canvas.height = Math.round(element.videoHeight * canvas.width / element.videoWidth)
+          context.drawImage(element, 0, 0, canvas.width, canvas.height)
+          const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
+          const code = decodeQr(pixels.data, pixels.width, pixels.height, { inversionAttempts: 'dontInvert' })
+          if (code?.data.startsWith('DOS1:') && code.data.length <= 100) {
+            stop(); detected(code.data); return
+          }
+        }
+        frame.current = requestAnimationFrame(read)
+      }
+      frame.current = requestAnimationFrame(read)
+    } catch {
+      if (generation.current === current) { stop(); setError('permissions') }
+    }
+  }
+  return <div className="camera-box">
+    <div className="camera-preview" hidden={cameraState !== 'on'}><video ref={video} muted playsInline aria-label={t('Package scanner camera', 'Caméra du lecteur de colis')} /><span aria-hidden="true" /></div>
+    {cameraState === 'off' ? <button className="button primary full large-action" onClick={() => void start()}><Camera size={23} />{t('Open camera', 'Ouvrir la caméra')}</button> :
+      <button className="button outline full" onClick={stop}><X size={18} />{cameraState === 'opening' ? t('Cancel camera request', 'Annuler la demande de caméra') : t('Close camera', 'Fermer la caméra')}</button>}
+    {error && <p role="alert" className="notice error">{error === 'secure' ? t('Camera access requires HTTPS on a phone. You can enter the package ID below.', 'La caméra exige HTTPS sur un téléphone. Vous pouvez saisir l’identifiant du colis ci-dessous.') :
+      t('The camera is unavailable. Check permissions or enter the package ID below.', 'La caméra est indisponible. Vérifiez les autorisations ou saisissez l’identifiant ci-dessous.')}</p>}
+  </div>
+}
+
+export function Driver({ scan, refresh, change, goScan }: { scan: boolean; refresh: number; change: () => void; goScan: () => void }) {
+  const { t, lang, label } = useLanguage()
+  const { data: routes = [], loading, error } = useData<Route[]>('/routes', refresh, 15_000)
+  const [selected, select] = useState('')
+  const [mode, setMode] = useState<ScanMode>('load')
+  const [code, setCode] = useState('')
+  const [preview, setPreview] = useState<ScanPreview>()
+  const [operationId, setOperationId] = useState('')
+  const [result, setResult] = useState<ScanResult>()
+  const [busy, setBusy] = useState(false)
+  const [actionError, setActionError] = useState<unknown>()
+  const route = routes.find(route => route.id === selected) ?? routes.find(route => route.status !== 'completed') ?? routes[0]
+  const routePath = '/routes/' + route?.id
+  const total = route?.stops.reduce((quantity, stop) => quantity + stop.pieces, 0) ?? 0
+  const loaded = route?.stops.reduce((quantity, stop) => quantity + stop.loaded, 0) ?? 0
+  function reset() { setCode(''); setPreview(undefined); setResult(undefined); setActionError(undefined) }
+  async function run(action: () => Promise<void>) {
+    if (busy) return
+    setBusy(true); setActionError(undefined)
+    try { await action() } catch (error) { setActionError(error) } finally { setBusy(false) }
+  }
+  function lookup(value: string) {
+    setCode(value); setPreview(undefined); setResult(undefined)
+    void run(async () => {
+      const piece = await api<ScanPreview>(routePath + '/scan/preview', 'POST', { code: value })
+      setOperationId(crypto.randomUUID()); setPreview(piece)
+    })
+  }
+  function confirm() {
+    void run(async () => {
+      const result = await api<ScanResult>(routePath + '/scan', 'POST', { code, mode, operation_id: operationId })
+      setResult(result); setPreview(undefined); setCode(''); change()
+    })
+  }
+  return <>
+    <div className="page-title"><div><h1>{scan ? t('Scan package', 'Scanner un colis') : t('My routes', 'Mes tournées')}</h1>
+      <p>{scan ? t('Scan and confirm package movements while stationary.', 'Scannez et confirmez les mouvements des colis à l’arrêt.') :
+        t('Review assigned stops and check your load before departure.', 'Consultez vos arrêts et vérifiez le chargement avant le départ.')}</p></div></div>
+    <ErrorNote error={error || actionError} />
+    {loading && !route ? <Busy /> : !route ? <section className="panel"><Empty title={t('No published routes', 'Aucune tournée publiée')} /></section> : <>
+      <label className="field route-picker">{t('Assigned route', 'Tournée affectée')}<select value={route.id} disabled={busy} onChange={e => { select(e.target.value); reset() }}>
+        {routes.map(route => <option key={route.id} value={route.id}>{route.name} · {displayDate(route.service_date, lang)} · {route.vehicle}</option>)}</select></label>
+      {scan ? <section className="panel form-section scanner">
+        <div className="section-title"><h2>{t('Scan mode', 'Mode de lecture')}</h2><Badge status={route.status} /></div>
+        <div className="segmented" role="group" aria-label={t('Scan mode', 'Mode de lecture')}>
+          {(['pickup', 'load', 'deliver'] as const).map(item => <button key={item} className={item === mode ? 'selected' : ''} disabled={busy} aria-pressed={item === mode}
+            onClick={() => { setMode(item); reset() }}>{label(item)}</button>)}</div>
+        <CameraScanner key={route.id + ':' + mode} detected={lookup} />
+        <form className="action-form" onSubmit={e => { e.preventDefault(); lookup(code) }}>
+          <label className="field">{t('Manual package ID', 'Identifiant du colis')}<input required maxLength={100} value={code} disabled={busy} placeholder="PKG-0000001-01"
+            onChange={e => { setCode(e.target.value); setPreview(undefined); setResult(undefined) }} /></label>
+          <button className="button outline" disabled={busy}>{t('Find package', 'Trouver le colis')}</button>
+        </form>
+        {preview && <div className="scan-result"><strong>{preview.reference}</strong><span>{preview.order_reference} · {preview.city}</span>
+          <Badge status={preview.status} /><button className="button primary full" disabled={busy} onClick={confirm}>{t('Confirm', 'Confirmer')} · {label(mode)}</button></div>}
+        {result && <Success>{result.reference} · {result.already_done ? t('Already recorded', 'Déjà enregistré') : label(result.status)}</Success>}
+      </section> : <>
+        <section className="panel form-section stack-panel driver-summary">
+          <div className="section-title"><div><h2><Truck size={21} />{route.name}</h2><p>{route.vehicle} · {route.stops.length} {route.stops.length === 1 ? t('stop', 'arrêt') : t('stops', 'arrêts')}</p></div><Badge status={route.status} /></div>
+          <div className="definition"><span>{t('Pieces loaded', 'Colis chargés')}</span><strong>{loaded} / {total}</strong></div>
+          <progress value={loaded} max={total || 1} aria-label={t('Pieces loaded', 'Colis chargés')} />
+          <div className="actions"><button className="button primary large-action" onClick={goScan}><ScanLine size={22}/>{t('Scan package', 'Scanner un colis')}</button>
+            {route.status === 'published' && <button className="button outline large-action" disabled={busy} onClick={() => void run(async () => {
+              await api(routePath + '/start', 'POST'); change()
+            })}>{t('Start route', 'Commencer la tournée')} <ArrowRight size={18} /></button>}</div>
+        </section>
+        <section className="panel form-section"><h2><MapPin size={19}/>{t('Stops', 'Arrêts')}</h2><ol className="stop-list">
+          {route.stops.map((stop, index) => <li key={stop.id}><span className="stop-number">{index + 1}</span>
+            <div className="stop-copy"><strong>{stop.recipient}</strong><span>{stop.street}{stop.unit && ', ' + stop.unit}, {stop.city}</span>
+              <span>{stop.window && stop.window + ' · '}{stop.delivered}/{stop.pieces} {t('delivered', 'livrés')}</span>{stop.instructions && <span>{stop.instructions}</span>}</div>
+            <a className="icon-button" href={'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent([stop.street, stop.city, stop.postal_code, 'QC'].join(', '))}
+              target="_blank" rel="noopener" aria-label={t('Navigate to stop', 'Itinéraire vers l’arrêt')}><Navigation size={18} /></a></li>)}
+        </ol></section>
+      </>}
+    </>}
+  </>
+}

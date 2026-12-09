@@ -1,0 +1,12 @@
+node_modules/
+.pnpm-store/
+dist/
+.data/
+.env
+.env.*
+!.env.example
+*.log
+test-results/
+playwright-report/
+*.pem
+*.key
