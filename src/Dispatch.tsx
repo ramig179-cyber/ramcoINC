@@ -3,7 +3,8 @@ import type { FormEvent } from 'react'
 import { ArrowDown, ArrowRight, ArrowUp, Camera, ChevronRight, MapPin, Plus, ScanLine, Truck, X } from 'lucide-react'
 import { localDate } from '../shared/config.ts'
 import type { DispatchOptions, Order, Route, ScanMode, ScanPreview, ScanResult } from '../shared/domain.ts'
-import { api, displayDate, RequestError, useData } from './client.ts'
+import type { RouteFinance } from '../shared/commercial.ts'
+import { api, displayDate, money, RequestError, useData } from './client.ts'
 import { DriverStopActions } from './DriverActions.tsx'
 import { useScanQueue } from './offline.ts'
 import { Badge, Busy, Empty, ErrorNote, Success, useLanguage } from './ui.tsx'
@@ -18,7 +19,10 @@ export function Dispatch({ refresh, change, openOrder }: { refresh: number; chan
   const [orderId, setOrderId] = useState('')
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<unknown>()
+  const [overrideReason, setOverrideReason] = useState('')
   const route = routes.find(route => route.id === selected) ?? routes[0]
+  const forecast = useData<RouteFinance & { target_cents: number; margin_target_bps: number }>(route?.status === 'draft' && route.stops.length ?
+    '/commercial/routes/' + route.id : null, refresh)
   const unassigned = orders.filter(order => order.status === 'accepted')
   async function run(action: () => Promise<void>) {
     if (busy) return
@@ -50,7 +54,7 @@ export function Dispatch({ refresh, change, openOrder }: { refresh: number; chan
       <section className="panel route-list"><div className="panel-head"><h2>{t('Routes', 'Tournées')} <span className="count">{routes.length}</span></h2></div>
         {loading && !routes.length ? <Busy /> : !routes.length ? <Empty title={t('No routes yet', 'Aucune tournée')} /> :
           routes.map(item => <button className={'route-list-button' + (route?.id === item.id ? ' selected' : '')} key={item.id}
-            aria-pressed={route?.id === item.id} onClick={() => { select(item.id); setOrderId(''); setActionError(undefined) }}>
+            aria-pressed={route?.id === item.id} onClick={() => { select(item.id); setOrderId(''); setOverrideReason(''); setActionError(undefined) }}>
             <span><strong>{item.name}</strong><small>{displayDate(item.service_date, lang)} · {item.vehicle}</small></span><ChevronRight size={17} /></button>)}
       </section>
       {route && <section className="panel form-section">
@@ -70,8 +74,18 @@ export function Dispatch({ refresh, change, openOrder }: { refresh: number; chan
             <button className="icon-button" aria-label={t('Remove stop', 'Retirer l’arrêt')} disabled={busy} onClick={() => void run(async () => { await api(routePath + '/stops/' + stop.order_id, 'DELETE') })}><X size={17} /></button>
           </div> : <Badge status={stop.status} />}
         </li>)}</ol> : <Empty title={t('No stops yet', 'Aucun arrêt')} />}
-        {route.status === 'draft' && <button className="button primary" disabled={busy || !route.stops.length}
-          onClick={() => void run(async () => { await api(routePath + '/publish', 'POST') })}>{t('Publish route', 'Publier la tournée')} <ArrowRight size={18} /></button>}
+        {route.status === 'draft' && <>
+          {forecast.data?.warning && <div className="inset"><strong>{t('Projected route profitability is below target', 'La rentabilité prévue de la tournée est sous l’objectif')}</strong>
+            <p>{t('Estimated revenue', 'Revenus estimés')} {money(forecast.data.expected_cents, lang)}
+              {' · '}{t('Estimated surplus', 'Excédent estimé')} {money(forecast.data.projected_surplus_cents, lang)}</p>
+            <label className="field">{t('Profitability override reason', 'Motif de la dérogation de rentabilité')}<input value={overrideReason} maxLength={500}
+              onChange={e => setOverrideReason(e.target.value)}/></label></div>}
+          <button className="button primary" disabled={busy || !route.stops.length ||
+            Boolean(forecast.data?.warning && overrideReason.trim().length < 3)} onClick={() => void run(async () => {
+            await api(routePath + '/publish', 'POST', overrideReason.trim() ? { profit_override_reason: overrideReason.trim() } : {})
+            setOverrideReason('')
+          })}>{t('Publish route', 'Publier la tournée')} <ArrowRight size={18} /></button>
+        </>}
         {route.status === 'published' && route.stops.some(stop => stop.loaded < stop.pieces) && <details className="action-details">
           <summary>{t('Authorize departure with missing packages', 'Autoriser le départ avec des colis manquants')}</summary>
           <form className="section-form" onSubmit={e => {

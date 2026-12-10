@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { AlertCircle, ArrowRight, Box, ClipboardList, Ellipsis, FileSpreadsheet, Globe2, LayoutDashboard, LogOut, MapPin, PackageCheck, Plus,
-  RotateCcw, ScanLine, Search, ShieldCheck, Tag, Truck, WifiOff } from 'lucide-react'
+  Receipt, RotateCcw, ScanLine, Search, ShieldCheck, Tag, Truck, Webhook, WifiOff } from 'lucide-react'
 import { demoAccounts, demoPassword } from '../shared/config.ts'
 import type { Account, Language, OrderDetail, Role } from '../shared/domain.ts'
 import { api, bindRequestAccount, RequestError, useData } from './client.ts'
 import { Dispatch, Driver } from './Dispatch.tsx'
+import { Finance } from './Finance.tsx'
+import { Integrations } from './Integrations.tsx'
 import { OrderForm, Orders, OrderView } from './Orders.tsx'
 import { Imports } from './ImportOrders.tsx'
 import { Exceptions, GlobalSearch, Returns, Tracking } from './Operations.tsx'
@@ -14,9 +16,9 @@ import { Brand, Busy, ErrorNote, LanguageContext, Success, useLanguage } from '.
 import { Warehouse } from './Warehouse.tsx'
 
 type Page = 'overview' | 'orders' | 'new' | 'detail' | 'edit' | 'dispatch' | 'pricing' | 'access' | 'driver' | 'scan' | 'warehouse' |
-  'returns' | 'exceptions' | 'search' | 'imports'
+  'returns' | 'exceptions' | 'search' | 'imports' | 'finance' | 'integrations'
 
-const home: Record<Role, Page> = { admin: 'overview', retailer: 'overview', driver: 'driver', warehouse: 'warehouse' }
+const home: Record<Role, Page> = { admin: 'overview', retailer: 'overview', driver: 'driver', warehouse: 'warehouse', finance: 'finance' }
 
 function LanguageButton({ toggle }: { toggle: () => void }) {
   const { lang, t } = useLanguage()
@@ -97,11 +99,13 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
     { page: 'orders', name: t('Deliveries', 'Livraisons'), icon: ClipboardList },
     { page: 'dispatch', name: t('Dispatch', 'Répartition'), icon: Truck },
     { page: 'warehouse', name: t('Warehouse', 'Entrepôt'), icon: Box },
+    { page: 'finance', name: t('Finance', 'Finances'), icon: Receipt },
     { page: 'returns', name: t('Returns', 'Retours'), icon: RotateCcw, secondary: true },
     { page: 'exceptions', name: t('Exceptions', 'Exceptions'), icon: AlertCircle, secondary: true },
     { page: 'search', name: t('Search', 'Recherche'), icon: Search, secondary: true },
     { page: 'imports', name: t('Import', 'Importer'), icon: FileSpreadsheet, secondary: true },
     { page: 'pricing', name: t('Pricing', 'Tarifs'), icon: Tag, secondary: true },
+    { page: 'integrations', name: t('Integrations', 'Intégrations'), icon: Webhook, secondary: true },
     { page: 'access', name: t('Access', 'Accès'), icon: ShieldCheck, secondary: true },
   ] as const : account.role === 'retailer' ? [
     { page: 'overview', name: t('Overview', 'Aperçu'), icon: LayoutDashboard },
@@ -109,10 +113,13 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
     { page: 'new', name: t('New delivery', 'Nouvelle livraison'), icon: Plus },
     { page: 'imports', name: t('Import', 'Importer'), icon: FileSpreadsheet },
     { page: 'returns', name: t('Returns', 'Retours'), icon: RotateCcw },
+    { page: 'finance', name: t('Invoices', 'Factures'), icon: Receipt, secondary: true },
+    { page: 'integrations', name: t('Integrations', 'Intégrations'), icon: Webhook, secondary: true },
   ] as const : account.role === 'driver' ? [
     { page: 'driver', name: t('My routes', 'Mes tournées'), icon: Truck },
     { page: 'scan', name: t('Scan', 'Scanner'), icon: ScanLine },
-  ] as const : [{ page: 'warehouse', name: t('Warehouse', 'Entrepôt'), icon: Box },
+  ] as const : account.role === 'finance' ? [{ page: 'finance', name: t('Finance', 'Finances'), icon: Receipt }] as const :
+    [{ page: 'warehouse', name: t('Warehouse', 'Entrepôt'), icon: Box },
     { page: 'returns', name: t('Returns', 'Retours'), icon: RotateCcw }] as const
   const change = () => setRefresh(value => value + 1)
   const navigate = (destination: Page) => {
@@ -159,6 +166,8 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
     case 'exceptions': content = <Exceptions refresh={refresh} changed={change} open={getOrder}/>; break
     case 'search': content = <GlobalSearch open={getOrder}/>; break
     case 'imports': content = <Imports admin={account.role === 'admin'} refresh={refresh} changed={change} open={getOrder}/>; break
+    case 'finance': content = <Finance account={account}/>; break
+    case 'integrations': content = <Integrations account={account}/>; break
   }
   return <div className="workspace">
     <a className="skip" href="#main">{t('Skip to content', 'Aller au contenu')}</a>
@@ -168,7 +177,7 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
         <button className={[item.page === selection && 'nav-active', 'secondary' in item && 'nav-secondary'].filter(Boolean).join(' ')}
           aria-current={item.page === selection ? 'page' : undefined} key={item.page}
           onClick={() => navigate(item.page)}><item.icon size={19} /> <span>{item.name}</span></button>)}
-        {account.role === 'admin' && <><button className="nav-more" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}><Ellipsis size={19}/>{t('More', 'Plus')}</button>
+        {navigation.some(item => 'secondary' in item) && <><button className="nav-more" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}><Ellipsis size={19}/>{t('More', 'Plus')}</button>
           {moreOpen && <div className="nav-more-panel">{navigation.filter(item => 'secondary' in item).map(item =>
             <button key={item.page} onClick={() => navigate(item.page)}><item.icon size={18}/>{item.name}</button>)}</div>}</>}
       </nav>

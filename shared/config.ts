@@ -1,7 +1,7 @@
 import type { Rate, RateSnapshot, Service } from './domain.ts'
 
 export const services = ['doorstep', 'room', 'white_glove'] as const
-export const rolesForInvitation = ['retailer', 'driver', 'warehouse'] as const
+export const rolesForInvitation = ['retailer', 'driver', 'warehouse', 'finance'] as const
 export const defaultRates: Record<Service, Rate> = {
   doorstep: { service: 'doorstep', version: 0, base_cents: 5000, included_pieces: 2, extra_cents: 500, promotion: null, volume_tiers: [] },
   room: { service: 'room', version: 0, base_cents: 6500, included_pieces: 2, extra_cents: 500, promotion: null, volume_tiers: [] },

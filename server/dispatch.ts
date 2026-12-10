@@ -6,6 +6,7 @@ import { one, rows, withActor } from './db.ts'
 import type { Actor, Database, Queryable } from './db.ts'
 import { ApiError, requireRole } from './errors.ts'
 import { appendEvent } from './orders.ts'
+import { checkRouteProfit } from './route-finance.ts'
 
 type RouteRow = Omit<Route, 'stops'>
 const routeFields = `r.id, r.name, r.service_date::text, r.vehicle_id, r.driver_id,
@@ -102,7 +103,7 @@ export function moveStop(db: Database, actor: Actor, routeId: string, stopId: st
   })
 }
 
-export function publishRoute(db: Database, actor: Actor, routeId: string) {
+export function publishRoute(db: Database, actor: Actor, routeId: string, profitOverrideReason?: string) {
   requireRole(actor, 'admin')
   return withActor(db, actor, async tx => {
     const route = await findRoute(tx, routeId)
@@ -110,6 +111,7 @@ export function publishRoute(db: Database, actor: Actor, routeId: string) {
     if (route.status !== 'draft') throw new ApiError(409, 'route_locked')
     const stops = await rows<{ order_id: string }>(tx, 'SELECT order_id FROM route_stops WHERE route_id = $1', [routeId])
     if (!stops.length) throw new ApiError(409, 'route_empty')
+    await checkRouteProfit(tx, actor, routeId, profitOverrideReason)
     await tx.query("UPDATE routes SET status = 'published' WHERE id = $1", [routeId])
     for (const stop of stops) await appendEvent(tx, actor.id, stop.order_id, 'route_published', { details: { route_id: routeId } })
   })

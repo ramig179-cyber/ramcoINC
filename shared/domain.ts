@@ -3,7 +3,7 @@ import { rolesForInvitation, services } from './config.ts'
 export { calculatePrice, defaultRates, demoAccounts, demoPassword, localDate, services, snapshotRate } from './config.ts'
 
 export type Service = typeof services[number]
-export type Role = 'admin' | 'retailer' | 'driver' | 'warehouse'
+export type Role = 'admin' | 'retailer' | 'driver' | 'warehouse' | 'finance'
 export type OrderStatus = 'accepted' | 'scheduled' | 'out_for_delivery' | 'delivered' | 'partial' | 'failed'
 export type PackageStatus = 'expected' | 'picked_up' | 'received' | 'stored' | 'loaded' | 'delivered' | 'voided' | 'damaged' | 'missing' | 'returned'
 export type RouteStatus = 'draft' | 'published' | 'in_progress' | 'completed'

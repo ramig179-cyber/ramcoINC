@@ -14,6 +14,7 @@ import { createApp } from '../server/app.ts'
 import { seedAccounts } from '../server/auth.ts'
 import { openDatabase } from '../server/db.ts'
 import { importWorkbook } from '../server/import-template.ts'
+import { seedOrders } from '../server/seed.ts'
 
 async function cameraFile(path: string, code: string) {
   const size = 480
@@ -209,5 +210,61 @@ test('desktop orders, warehouse, dispatch, mobile camera and offline delivery co
     await db.close()
     await unlink(join(temp, 'feed.y4m')).catch(() => undefined)
     await rmdir(temp)
+  }
+})
+
+test('finance dashboard issues an invoice, records a partial payment and shows the retailer balance', { timeout: 80_000 }, async () => {
+  const db = await openDatabase()
+  const app = createApp(db)
+  app.use(express.static(resolve('dist')))
+  const server = createServer(app)
+  await seedAccounts(db, true)
+  await seedOrders(db)
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
+  const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port
+  const browser = await chromium.launch({ channel: process.env.DELIVERY_BROWSER_CHANNEL || 'chrome',
+    ...(process.env.DELIVERY_BROWSER_EXECUTABLE ? { executablePath: process.env.DELIVERY_BROWSER_EXECUTABLE } : {}),
+  })
+  try {
+    const page = await browser.newPage({ viewport: { width: 1290, height: 940 } })
+    await page.goto(url)
+    await page.getByRole('button', { name: /Administrator/ }).click()
+    await page.getByRole('button', { name: 'Finance', exact: true }).click()
+    await page.getByRole('heading', { name: 'Finance', exact: true }).waitFor()
+    await page.getByText('Cash collected', { exact: true }).waitFor()
+    await mkdir('test-results', { recursive: true })
+    await page.screenshot({ path: 'test-results/finance-dashboard.png', fullPage: true })
+    await page.getByRole('button', { name: 'Invoices', exact: true }).click()
+    await page.getByRole('button', { name: 'New invoice', exact: true }).click()
+    await page.getByLabel('Retailer', { exact: true }).selectOption({ label: 'Maison Nordique' })
+    await page.getByText('ORD-0000001', { exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Save draft', exact: true }).click()
+    await page.getByRole('button', { name: 'Approve draft', exact: true }).click()
+    await page.getByRole('button', { name: 'Issue invoice', exact: true }).click()
+    await page.getByRole('heading', { name: /INV-0000001/ }).waitFor()
+    const pdf = await page.getByRole('link', { name: 'Invoice PDF' }).getAttribute('href')
+    assert.ok(pdf)
+    assert.equal((await page.request.get(url + pdf)).headers()['content-type'], 'application/pdf')
+    await page.getByText('Record payment', { exact: true }).click()
+    await page.getByLabel('Amount CAD', { exact: true }).fill('15')
+    await page.getByRole('button', { name: 'Save payment' }).click()
+    await page.getByText('$55.00', { exact: true }).waitFor()
+    const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+    await mobile.goto(url)
+    await mobile.getByRole('button', { name: /Maison Nordique/ }).click()
+    await mobile.getByRole('button', { name: 'More', exact: true }).click()
+    await mobile.getByRole('button', { name: 'Invoices', exact: true }).click()
+    await mobile.getByRole('heading', { name: 'Invoices and statements' }).waitFor()
+    await mobile.getByRole('button', { name: /INV-0000001/ }).click()
+    await mobile.getByText('$55.00', { exact: true }).waitFor()
+    await mobile.getByRole('button', { name: 'Switch to French' }).click()
+    await mobile.getByText('Solde à payer', { exact: true }).waitFor()
+    assert.equal(await mobile.getByText('Enregistrer un paiement', { exact: true }).count(), 0)
+    assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+  } finally {
+    await browser.close()
+    server.closeAllConnections()
+    await new Promise<void>(done => server.close(() => done()))
+    await db.close()
   }
 })

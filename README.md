@@ -1,6 +1,6 @@
 # Delivery OS
 
-Delivery OS is a local pilot for last-mile furniture, appliance, and bulky-goods deliveries. Milestone 2 adds operational management to the bilingual administrator, retailer, driver, and warehouse workspaces. The demo uses fictional records.
+Delivery OS is a local pilot for last-mile furniture, appliance, and bulky-goods deliveries. Milestone 2 adds operational management to the bilingual workspaces. Milestone 3 adds invoices, credits, recorded payments, retailer integrations and financial reporting. The demo uses fictional records.
 
 ## Open the demo
 
@@ -37,6 +37,8 @@ The sign-in screen has buttons that actually authenticate these fictional users.
 5. Sign in as **Maison Nordique** again and open the order to check the delivery history. Sign in as **Atelier Relais** to check its separate delivery list. Use **FR** on any screen to switch to French.
 
 The [Milestone 2 guide](docs/MILESTONE-2.md) walks through warehouse receiving, 4 × 6 label printing, proof, exceptions, returns, imports, tracking, and the [physical iPhone test](docs/MILESTONE-2.md#test-on-a-physical-iphone).
+
+Use the [Milestone 3 guide](docs/MILESTONE-3.md) for billing, expenses, route targets, and account statements. The [retailer API guide](docs/RETAILER-API.md) includes sandbox credentials and webhook examples. Record physical checks separately in the [Milestone 2 acceptance checklist](docs/MILESTONE-2-PHYSICAL-ACCEPTANCE.md).
 
 ## Pricing
 

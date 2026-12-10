@@ -6,11 +6,11 @@
 - Complete a bilingual and accessibility review with pilot users.
 - Define data retention, restore testing, and access policy before collecting live customer information.
 
-## Milestone 3 · Commercial operation
+## Milestone 3 · Commercial pilot validation
 
-- Add contract billing, approved extras, invoice and credit workflows, accounting export, and route profitability.
-- Add a scoped public integration API, signed webhooks, and a test environment.
-- Complete privileged MFA, managed hosting, least-privilege role expansion, and security review before production.
+- Review the local billing workflow, tax setup, accounting export, rate contracts and cost allocation with approved fictional examples.
+- Validate the signed webhook transport against an owner-approved HTTPS test receiver before configuring retailer destinations.
+- Complete privileged MFA, managed hosting, least-privilege role review, and security review before production.
 
 ## Milestone 4 · Scale and integrations
 

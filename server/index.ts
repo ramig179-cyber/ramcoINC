@@ -8,6 +8,7 @@ import { createApp } from './app.ts'
 import { seedAccounts } from './auth.ts'
 import { openDatabase } from './db.ts'
 import { seedOrders } from './seed.ts'
+import { startCommercialJobs } from './commercial-jobs.ts'
 
 const env = process.env
 const host = env.HOST ?? '127.0.0.1'
@@ -28,7 +29,14 @@ const owner = !demo && env.OWNER_EMAIL && env.OWNER_PASSWORD
   : undefined
 await seedAccounts(db, demo, owner)
 if (demo) await seedOrders(db)
-const app = createApp(db, { demo, secure, dev, origin })
+const webhookOrigins = (env.WEBHOOK_ALLOWED_ORIGINS ?? '').split(',').map(value => value.trim()).filter(Boolean).map(value => {
+  const target = new URL(value)
+  if (target.protocol !== 'https:' || target.username || target.password || target.pathname !== '/' || target.search || target.hash) {
+    throw new Error('WEBHOOK_ALLOWED_ORIGINS must contain HTTPS origins only.')
+  }
+  return target.origin
+})
+const app = createApp(db, { demo, secure, dev, origin, webhookOrigins })
 const server = tls ? httpsServer(tls, app) : httpServer(app)
 const vite = dev ? await (await import('vite')).createServer({ configLoader: 'native', server: { middlewareMode: true, hmr: { server } } }) : null
 if (vite) {
@@ -44,8 +52,10 @@ if (vite) {
   })
 }
 server.listen(port, host, () => console.info('Delivery OS · ' + (origin ?? `${secure ? 'https' : 'http'}://${host}:${port}`)))
+const stopCommercialJobs = startCommercialJobs(db, webhookOrigins)
 const shutdown = () => {
   server.close(async () => {
+    await stopCommercialJobs()
     await vite?.close()
     await db.close()
   })

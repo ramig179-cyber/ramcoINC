@@ -3,15 +3,18 @@ import type { Request, Response } from 'express'
 import helmet from 'helmet'
 import { z } from 'zod'
 import { editOrder, emailAddress, id, inviteInput, newOrder, passwordInput, rateInput, routeInput, scanInput, services } from '../shared/domain.ts'
-import type { Account } from '../shared/domain.ts'
 import { frenchImportColumns } from '../shared/import-format.ts'
 import { attemptInput, chargeInput, chargeReview, correctionInput, exceptionInput, newLocation, note,
   returnInput, returnReview, warehouseOperation } from '../shared/operations.ts'
 import { closeSession, invite, listAccounts, login, readSession, redeemInvitation, sessionAccount, sessionCookie, setAccountActive } from './auth.ts'
+import { registerCommercial } from './commercial-http.ts'
 import { one, rows, withActor } from './db.ts'
 import type { Database } from './db.ts'
 import { assignOrder, commitScan, createRoute, dispatchOptions, listRoutes, moveStop, previewScan, publishRoute, startRoute } from './dispatch.ts'
 import { ApiError, requireRole } from './errors.ts'
+import { param, validate } from './http.ts'
+import type { Endpoint } from './http.ts'
+import { registerIntegrations } from './integration-http.ts'
 import { labelsPdf } from './labels.ts'
 import { createOrder, getRates, listOrders, orderDetail, saveRate, updateOrder } from './orders.ts'
 import { correctOrderStatus, listAttempts, listCharges, listExceptions, privateProof, reportException,
@@ -22,22 +25,16 @@ import { listReturns, requestReturn, reviewReturn } from './returns.ts'
 import { publicTracking, revokeTracking, trackingLink } from './tracking.ts'
 import { addLocation, inventory, inventoryOperation, movements, previewInventory, warehouseLookups } from './warehouse.ts'
 
-type Endpoint = (req: Request, res: Response, account: Account) => Promise<unknown>
 const nameInput = z.object({ name: z.string().trim().min(1).max(100) })
 const tokenInput = z.string().regex(/^[\w-]{43}$/)
 const loginInput = z.object({ email: emailAddress, password: z.string().min(1).max(128) })
 
-function validate<T>(schema: z.ZodType<T>, value: unknown): T {
-  const result = schema.safeParse(value)
-  if (!result.success) throw new ApiError(400, 'invalid_fields', result.error.issues.map(issue => issue.path.join('.')))
-  return result.data
-}
-
-export function createApp(db: Database, { demo = true, secure = false, dev = false, origin }: {
+export function createApp(db: Database, { demo = true, secure = false, dev = false, origin, webhookOrigins = [] }: {
   demo?: boolean
   secure?: boolean
   dev?: boolean
   origin?: string
+  webhookOrigins?: string[]
 } = {}) {
   const app = express()
   app.disable('x-powered-by')
@@ -68,9 +65,11 @@ export function createApp(db: Database, { demo = true, secure = false, dev = fal
   })
   const json = express.json({ limit: '32kb' })
   const proofJson = express.json({ limit: '6200kb' })
+  const receiptJson = express.json({ limit: '2800kb' })
   const importJson = express.json({ limit: '1024kb' })
   api.use((req, res, next) => {
     if (req.path === '/imports/preview' && req.method === 'POST') return importJson(req, res, next)
+    if (req.path === '/commercial/expenses' && req.method === 'POST') return receiptJson(req, res, next)
     if (/^\/routes\/[^/]+\/stops\/[^/]+\/attempt$/.test(req.path) && req.method === 'POST') return proofJson(req, res, next)
     return json(req, res, next)
   })
@@ -95,9 +94,7 @@ export function createApp(db: Database, { demo = true, secure = false, dev = fal
     const result = await handler(req, res, account)
     if (!res.headersSent) res.json(result ?? {})
   }
-  const param = (req: Request, key = 'id') => validate(id, req.params[key])
-
-  api.get('/config', (_req, res) => { res.json({ demo }) })
+  api.get('/config', (_req, res) => { res.json({ demo, outbound_webhooks: webhookOrigins.length > 0 }) })
   api.get('/session', authenticated(async (_req, _res, account) => account))
   api.post('/login', async (req, res) => {
     limit('address:' + req.ip, 50)
@@ -221,7 +218,8 @@ export function createApp(db: Database, { demo = true, secure = false, dev = fal
     assignOrder(db, actor, param(req), param(req, 'order'), true)))
   api.patch('/routes/:id/stops/:stop', authenticated(async (req, _res, actor) =>
     moveStop(db, actor, param(req), param(req, 'stop'), validate(z.enum(['up', 'down']), req.body?.direction))))
-  api.post('/routes/:id/publish', authenticated(async (req, _res, actor) => publishRoute(db, actor, param(req))))
+  api.post('/routes/:id/publish', authenticated(async (req, _res, actor) =>
+    publishRoute(db, actor, param(req), validate(note.optional(), req.body?.profit_override_reason))))
   api.post('/routes/:id/start', authenticated(async (req, _res, actor) => startRoute(db, actor, param(req))))
   api.post('/routes/:id/release', authenticated(async (req, _res, actor) =>
     startRoute(db, actor, param(req), validate(note, req.body?.reason))))
@@ -320,6 +318,8 @@ export function createApp(db: Database, { demo = true, secure = false, dev = fal
     ])
     return { orders: orders.slice(0, 35), pieces: pieces.slice(0, 35), retailers }
   }))
+  registerCommercial(api, db, authenticated)
+  registerIntegrations(api, db, authenticated, { origins: webhookOrigins, demo, limit })
   api.use((_req, _res, next) => next(new ApiError(404, 'not_found')))
   api.use((error: unknown, _req: Request, res: Response, next: (err?: unknown) => void) => {
     if (res.headersSent) return next(error)

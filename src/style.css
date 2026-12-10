@@ -318,6 +318,27 @@ progress::-webkit-progress-value { background: var(--ink); }
 .signature-field canvas { width: 100%; height: auto; aspect-ratio: 3; border: 1px solid #9d9d9d; border-radius: 8px; background: #fff; touch-action: none; cursor: crosshair; }
 .proof-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .proof-grid a { display: grid; gap: 4px; min-width: 0; }
+.finance-tabs { margin-bottom: 14px; }
+.finance-filters { display: grid; grid-template-columns: minmax(0, 1fr) minmax(250px, .75fr); align-items: end; gap: 14px; margin-bottom: 17px; }
+.finance-metrics .metric-top { min-height: 2.2em; align-items: start; }
+.finance-metrics .metric { cursor: default; }
+.finance-metrics .metric strong { font-size: clamp(1.15rem, 2.5vw, 1.95rem); overflow-wrap: anywhere; }
+.finance-metrics .metric small { display: block; margin-top: 7px; }
+.finance-fieldset { border: 1px solid var(--line); border-radius: 9px; padding: 3px 12px; }
+.finance-fieldset legend { font-size: .82rem; font-weight: 650; }
+.comparison-table { width: 100%; border-collapse: collapse; font-size: .83rem; }
+.comparison-table th, .comparison-table td { padding: 10px 7px; border-bottom: 1px solid var(--line); text-align: right; }
+.comparison-table th:first-child { text-align: left; }
+.comparison-table tbody th { font-weight: 600; }
+.comparison-table td { font-variant-numeric: tabular-nums; }
+.audit-id { overflow-wrap: anywhere; }
+.billable-list { max-height: 375px; overflow: auto; }
+@media (max-width: 640px) {
+  .finance-filters { grid-template-columns: minmax(0, 1fr); }
+  .finance-tabs { flex-wrap: wrap; }
+  .finance-tabs button { flex: 1 0 29%; }
+  .sidebar nav .nav-more-panel { max-height: min(65svh, 480px); overflow: auto; }
+}
 .proof-capture { display: grid; gap: 4px; justify-items: start; min-width: 0; }
 .proof-grid img, .proof-thumbnail { width: 100%; max-width: 220px; aspect-ratio: 3 / 2; object-fit: contain; border: 1px solid var(--line); border-radius: 8px; background: #fbfbfb; }
 .tracking-layout { min-height: 100svh; }

@@ -146,9 +146,9 @@ export function DeliveryOperations({ order, admin, refresh, changed, open }: {
   </>
 }
 
-function Decision({ onSave, charge = false, caption }: {
+function Decision({ onSave, charge = false, caption, suggested }: {
   onSave: (data: { approved: boolean; reason: string; amount_cents?: number | null }) => Promise<void>
-  charge?: boolean; caption: string
+  charge?: boolean; caption: string; suggested?: number | null
 }) {
   const { t } = useLanguage()
   const [approved, setApproved] = useState(true)
@@ -167,12 +167,20 @@ function Decision({ onSave, charge = false, caption }: {
     <form className="section-form" onSubmit={submit}>
       <label className="field">{t('Decision', 'Décision')}<select value={approved ? 'approve' : 'reject'} onChange={e => setApproved(e.target.value === 'approve')}>
         <option value="approve">{t('Approve', 'Approuver')}</option><option value="reject">{t('Reject', 'Refuser')}</option></select></label>
-      {charge && approved && <label className="field">{t('Approved amount (CAD)', 'Montant approuvé (CAD)')}<input name="amount" type="number" min="0" max="10000" step=".01" required/></label>}
+      {charge && approved && <label className="field">{t('Approved amount (CAD)', 'Montant approuvé (CAD)')}<input name="amount" type="number" min="0" max="10000" step=".01" required
+        defaultValue={suggested !== undefined && suggested !== null && suggested <= 1_000_000 ? suggested / 100 : ''}/></label>}
       <label className="field">{t('Decision reason', 'Motif de la décision')}<input name="reason" required minLength={3} maxLength={500}/></label>
       <ErrorNote error={error}/>
       <button className="button primary" disabled={busy}>{t('Save decision', 'Enregistrer la décision')}</button>
     </form>
   </details>
+}
+
+function ChargeDecision({ item, changed }: { item: Charge; changed: () => void }) {
+  const { t } = useLanguage()
+  const { data } = useData<{ suggested_cents: number | null }>('/commercial/charges/' + item.id + '/suggested')
+  return <Decision caption={t('Review charge', 'Examiner les frais')} charge suggested={data?.suggested_cents}
+    onSave={async decision => { await api('/charges/' + item.id, 'PATCH', decision); changed() }}/>
 }
 
 function Resolution({ id, changed }: { id: string; changed: () => void }) {
@@ -226,7 +234,7 @@ export function Exceptions({ refresh, changed, open }: { refresh: number; change
       </section>
       <section className="panel form-section"><h2>{t('Additional charges', 'Frais supplémentaires')}</h2>
         {data.charges.length ? <ul className="ops-list">{data.charges.map(item => <ChargeLine key={item.id} item={item} actions={item.state === 'pending' &&
-          <Decision caption={t('Review charge', 'Examiner les frais')} charge onSave={async decision => { await api('/charges/' + item.id, 'PATCH', decision); changed() }}/>} />)}</ul> :
+          <ChargeDecision item={item} changed={changed}/>} />)}</ul> :
           <Empty title={t('No charge proposals', 'Aucune proposition de frais')}/>}
       </section>
       <details className="panel form-section optional" onToggle={e => setAuditOpen(e.currentTarget.open)}>

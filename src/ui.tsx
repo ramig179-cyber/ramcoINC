@@ -13,6 +13,7 @@ export function useLanguage() {
 const labels: Record<string, [string, string]> = {
   admin: ['Administrator', 'Administration'], retailer: ['Retailer', 'Détaillant'], driver: ['Driver', 'Chauffeur'],
   warehouse: ['Warehouse', 'Entrepôt'], doorstep: ['Doorstep', 'Au seuil'], room: ['Room of choice', 'Pièce au choix'],
+  finance: ['Finance', 'Finances'],
   white_glove: ['White glove', 'Service haut de gamme'], accepted: ['Accepted', 'Acceptée'], scheduled: ['Scheduled', 'Planifiée'],
   out_for_delivery: ['Out for delivery', 'En livraison'], delivered: ['Delivered', 'Livrée'], draft: ['Draft', 'Brouillon'],
   published: ['Published', 'Publiée'], in_progress: ['In progress', 'En cours'], completed: ['Completed', 'Terminée'],
@@ -32,6 +33,8 @@ const labels: Record<string, [string, string]> = {
   customer_unavailable: ['Customer unavailable', 'Client indisponible'], address_issue: ['Address issue', 'Problème d’adresse'],
   access_issue: ['Access issue', 'Problème d’accès'], refused: ['Refused by customer', 'Refus du client'], other: ['Other', 'Autre'],
   waiting: ['Waiting time', 'Temps d’attente'], stairs: ['Stairs', 'Escaliers'], additional_item: ['Additional item', 'Article supplémentaire'],
+  failed_delivery: ['Failed delivery', 'Livraison échouée'], oversized: ['Oversized item', 'Article hors format'],
+  distance: ['Distance', 'Distance'], storage: ['Storage', 'Entreposage'], warehouse_handling: ['Warehouse handling', 'Manutention en entrepôt'],
   pending: ['Pending', 'En attente'], approved: ['Approved', 'Approuvé'], rejected: ['Rejected', 'Refusé'],
   requested: ['Requested', 'Demandé'], return: ['Return', 'Retour'], exchange: ['Exchange', 'Échange'],
   attempt_recorded: ['Delivery attempt recorded', 'Tentative de livraison enregistrée'],
@@ -97,6 +100,20 @@ const messages: Record<string, [string, string]> = {
   import_file: ['Choose a readable .xlsx or .csv file.', 'Choisissez un fichier .xlsx ou .csv lisible.'],
   import_size: ['Use a file under 2 MB with up to 250 orders.', 'Utilisez un fichier de moins de 2 Mo contenant jusqu’à 250 commandes.'],
   copy_failed: ['Select and copy the link from the field.', 'Sélectionnez et copiez le lien depuis le champ.'],
+  invoice_sources_unavailable: ['A selected delivery or charge was already reserved or is no longer eligible.', 'Une livraison ou un frais sélectionné est déjà réservé ou n’est plus admissible.'],
+  invoice_no_items: ['Select eligible deliveries or add a manual line.', 'Sélectionnez des livraisons admissibles ou ajoutez une ligne manuelle.'],
+  invoice_total_invalid: ['The invoice total exceeds the supported range.', 'Le total de la facture dépasse la plage prise en charge.'],
+  invoice_state: ['The invoice is in a different stage. Refresh and check its status.', 'La facture est à une autre étape. Actualisez et vérifiez son statut.'],
+  credit_above_invoice: ['The credit exceeds the remaining invoice subtotal.', 'Le crédit dépasse le sous-total restant de la facture.'],
+  payment_invalid: ['Check the posting date and the available balance or refund amount.', 'Vérifiez la date et le solde à payer ou à rembourser.'],
+  expense_receipt_invalid: ['Choose a valid PDF, PNG or JPEG under 2 MB.', 'Choisissez un PDF, PNG ou JPEG valide de moins de 2 Mo.'],
+  expense_not_active: ['This expense or recurrence is already inactive.', 'Cette dépense ou récurrence est déjà inactive.'],
+  route_below_target: ['Enter an administrator reason before publishing this route below target.', 'Saisissez un motif administrateur avant de publier cette tournée sous l’objectif.'],
+  integration_key_limit: ['Revoke an unused key before creating another.', 'Révoquez une clé inutilisée avant d’en créer une autre.'],
+  integration_auth_required: ['Supply an active API credential.', 'Fournissez une clé API active.'],
+  integration_scope: ['This API key lacks the required permission.', 'Cette clé API ne possède pas l’autorisation requise.'],
+  webhook_destination: ['Choose the local sandbox or an approved HTTPS receiver.', 'Choisissez le bac à sable local ou un destinataire HTTPS approuvé.'],
+  webhook_limit: ['Revoke an unused subscription before creating another.', 'Révoquez un abonnement inutilisé avant d’en créer un autre.'],
 }
 
 export function ErrorNote({ error }: { error: unknown }) {
