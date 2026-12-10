@@ -1,13 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { ArrowDown, ArrowRight, ArrowUp, Camera, ChevronRight, MapPin, Plus, ScanLine, Truck, X } from 'lucide-react'
 import { localDate } from '../shared/config.ts'
 import type { DispatchOptions, Order, Route, ScanMode, ScanPreview, ScanResult } from '../shared/domain.ts'
 import type { RouteFinance } from '../shared/commercial.ts'
+import type { RoutePlan } from '../shared/automation.ts'
 import { api, displayDate, money, RequestError, useData } from './client.ts'
 import { DriverStopActions } from './DriverActions.tsx'
-import { useScanQueue } from './offline.ts'
+import { cacheRoutes, clearDriverData, savedRoutes, useDriverQueue } from './offline.ts'
+import { DriverLocation } from './LiveTrucks.tsx'
 import { Badge, Busy, Empty, ErrorNote, Success, useLanguage } from './ui.tsx'
+const DispatchPlanner = lazy(async () => ({ default: (await import('./Planning.tsx')).DispatchPlanner }))
 
 export function Dispatch({ refresh, change, openOrder }: { refresh: number; change: () => void; openOrder: (id: string) => void }) {
   const { t, lang } = useLanguage()
@@ -23,6 +26,10 @@ export function Dispatch({ refresh, change, openOrder }: { refresh: number; chan
   const route = routes.find(route => route.id === selected) ?? routes[0]
   const forecast = useData<RouteFinance & { target_cents: number; margin_target_bps: number }>(route?.status === 'draft' && route.stops.length ?
     '/commercial/routes/' + route.id : null, refresh)
+  const approvedPlan = useData<{ saved: { plan: RoutePlan; invalidated: boolean } | null }>(route?.status === 'draft' ?
+    '/routes/' + route.id + '/plan' : null, refresh)
+  const planningWarning = approvedPlan.data?.saved?.plan.warnings.includes('below_target')
+  const marginWarning = planningWarning || forecast.data?.warning
   const unassigned = orders.filter(order => order.status === 'accepted')
   async function run(action: () => Promise<void>) {
     if (busy) return
@@ -72,16 +79,28 @@ export function Dispatch({ refresh, change, openOrder }: { refresh: number; chan
             <button className="icon-button" aria-label={t('Move stop up', 'Monter l’arrêt')} disabled={busy || index === 0} onClick={() => void run(async () => { await api(routePath + '/stops/' + stop.id, 'PATCH', { direction: 'up' }) })}><ArrowUp size={17} /></button>
             <button className="icon-button" aria-label={t('Move stop down', 'Descendre l’arrêt')} disabled={busy || index === route.stops.length - 1} onClick={() => void run(async () => { await api(routePath + '/stops/' + stop.id, 'PATCH', { direction: 'down' }) })}><ArrowDown size={17} /></button>
             <button className="icon-button" aria-label={t('Remove stop', 'Retirer l’arrêt')} disabled={busy} onClick={() => void run(async () => { await api(routePath + '/stops/' + stop.order_id, 'DELETE') })}><X size={17} /></button>
+            {routes.some(target => target.id !== route.id && target.status === 'draft') && <details className="stop-reassign">
+              <summary className="text-button">{t('Reassign','Réaffecter')}</summary>
+              <form className="action-form" onSubmit={e => {
+                e.preventDefault()
+                const target = new FormData(e.currentTarget).get('route_id')
+                void run(async () => { await api(routePath + '/stops/' + stop.id + '/move','POST',{ route_id: target }) })
+              }}>
+                <label className="field">{t('Destination route','Tournée de destination')}<select name="route_id" required defaultValue="">
+                  <option value="">{t('Select a draft','Choisir un brouillon')}</option>{routes.filter(target => target.id !== route.id && target.status === 'draft')
+                    .map(target => <option key={target.id} value={target.id}>{target.name} · {displayDate(target.service_date,lang)}</option>)}</select></label>
+                <button className="button outline" disabled={busy}>{t('Move stop','Déplacer l’arrêt')}</button>
+              </form></details>}
           </div> : <Badge status={stop.status} />}
         </li>)}</ol> : <Empty title={t('No stops yet', 'Aucun arrêt')} />}
         {route.status === 'draft' && <>
-          {forecast.data?.warning && <div className="inset"><strong>{t('Projected route profitability is below target', 'La rentabilité prévue de la tournée est sous l’objectif')}</strong>
-            <p>{t('Estimated revenue', 'Revenus estimés')} {money(forecast.data.expected_cents, lang)}
-              {' · '}{t('Estimated surplus', 'Excédent estimé')} {money(forecast.data.projected_surplus_cents, lang)}</p>
+          {marginWarning && <div className="inset"><strong>{t('Projected route profitability is below target', 'La rentabilité prévue de la tournée est sous l’objectif')}</strong>
+            <p>{t('Estimated revenue', 'Revenus estimés')} {money(approvedPlan.data?.saved?.plan.revenue_cents ?? forecast.data?.expected_cents ?? 0, lang)}
+              {' · '}{t('Estimated surplus', 'Excédent estimé')} {money(approvedPlan.data?.saved?.plan.margin_cents ?? forecast.data?.projected_surplus_cents ?? 0, lang)}</p>
             <label className="field">{t('Profitability override reason', 'Motif de la dérogation de rentabilité')}<input value={overrideReason} maxLength={500}
               onChange={e => setOverrideReason(e.target.value)}/></label></div>}
           <button className="button primary" disabled={busy || !route.stops.length ||
-            Boolean(forecast.data?.warning && overrideReason.trim().length < 3)} onClick={() => void run(async () => {
+            Boolean(marginWarning && overrideReason.trim().length < 3)} onClick={() => void run(async () => {
             await api(routePath + '/publish', 'POST', overrideReason.trim() ? { profit_override_reason: overrideReason.trim() } : {})
             setOverrideReason('')
           })}>{t('Publish route', 'Publier la tournée')} <ArrowRight size={18} /></button>
@@ -99,6 +118,7 @@ export function Dispatch({ refresh, change, openOrder }: { refresh: number; chan
         </details>}
       </section>}
     </div>
+    <Suspense fallback={<Busy/>}><DispatchPlanner key={route?.id ?? 'no-route'} route={route} orders={orders} changed={change}/></Suspense>
   </>
 }
 
@@ -181,7 +201,17 @@ export function Driver({ accountId, scan, refresh, change, goScan }: {
   accountId: string; scan: boolean; refresh: number; change: () => void; goScan: () => void;
 }) {
   const { t, lang, label } = useLanguage()
-  const { data: routes = [], loading, error } = useData<Route[]>('/routes', refresh, 15_000)
+  const { data, loading, error } = useData<Route[]>('/routes', refresh, 15_000)
+  const [cached, setCached] = useState<Route[]>([])
+  const routes = data ?? cached
+  useEffect(() => { void savedRoutes(accountId).then(setCached).catch(() => undefined) }, [accountId])
+  useEffect(() => {
+    if (data && !error) void cacheRoutes(accountId, data).catch(() => undefined)
+    if (error instanceof RequestError && [401, 403].includes(error.status)) {
+      setCached([])
+      void clearDriverData(accountId).catch(() => undefined)
+    }
+  }, [accountId, data, error])
   const [selected, select] = useState('')
   const [mode, setMode] = useState<ScanMode>('load')
   const [code, setCode] = useState('')
@@ -192,7 +222,7 @@ export function Driver({ accountId, scan, refresh, change, goScan }: {
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<unknown>()
   const [activeStop, setActiveStop] = useState('')
-  const { entries, error: queueError, add: enqueue, remove: discard } = useScanQueue(accountId, change)
+  const { entries, error: queueError, add: enqueue, remove: discard } = useDriverQueue(accountId, change)
   useEffect(() => { void import('jsqr').catch(() => undefined) }, [])
   const route = routes.find(route => route.id === selected) ??
     routes.find(route => route.service_date === localDate() && route.status !== 'completed') ??
@@ -224,7 +254,7 @@ export function Driver({ accountId, scan, refresh, change, goScan }: {
   }
   async function queue() {
     if (!route) return
-    try { await enqueue(route.id, mode, code, operationId); reset() }
+    try { await enqueue(routePath + '/scan', 'scan', { code, mode, operation_id: operationId, queue_actor: accountId }); reset() }
     catch { throw new RequestError('queue_unavailable') }
   }
   function confirm() {
@@ -244,14 +274,26 @@ export function Driver({ accountId, scan, refresh, change, goScan }: {
         t('Review assigned stops and check your load before departure.', 'Consultez vos arrêts et vérifiez le chargement avant le départ.')}</p></div></div>
     <ErrorNote error={actionError || queueError || (error instanceof RequestError && error.code === 'connection' && routes.length ? null : error)} />
     {entries.length > 0 && <section className="panel form-section stack-panel socket-queue" aria-label={t('Scan synchronization', 'Synchronisation des scans')}>
-      <strong>{entries.filter(entry => !entry.error).length} {t('scans pending server verification', 'scans en attente de vérification serveur')}</strong>
+      <strong>{entries.filter(entry => entry.kind === 'scan' && !entry.error).length} {t('scans pending server verification', 'scans en attente de vérification serveur')}</strong>
+      {entries.some(entry => entry.kind !== 'scan') && <span>{entries.filter(entry => entry.kind !== 'scan' && !entry.error).length} {
+        t('delivery proofs and reports pending', 'preuves de livraison et signalements en attente')}</span>}
       {entries.filter(entry => entry.error).map(entry => <div className="definition" key={entry.operation_id}>
         <ErrorNote error={new RequestError(entry.error!)}/><button className="button outline" onClick={() => void discard(entry.operation_id).catch(() => setActionError(new RequestError('queue_unavailable')))}>
-          {t('Dismiss rejected scan', 'Masquer le scan refusé')}</button></div>)}
+          {entry.kind === 'scan' ? t('Dismiss rejected scan', 'Masquer le scan refusé') : t('Dismiss rejected action', 'Masquer l’action refusée')}</button></div>)}
     </section>}
     {loading && !route ? <Busy /> : !route ? <section className="panel"><Empty title={t('No published routes', 'Aucune tournée publiée')} /></section> : <>
       <label className="field route-picker">{t('Assigned route', 'Tournée affectée')}<select value={route.id} disabled={busy} onChange={e => { select(e.target.value); setActiveStop(''); reset() }}>
         {routes.map(route => <option key={route.id} value={route.id}>{route.name} · {displayDate(route.service_date, lang)} · {route.vehicle}</option>)}</select></label>
+      <DriverLocation key={route.id + ':' + route.status} routeId={route.id} active={route.status === 'in_progress' && Boolean(data)}/>
+      {!scan && Boolean(route.logistics?.length) && <details className="panel form-section stack-panel">
+        <summary>{t('Warehouse and pickup stops','Arrêts d’entrepôt et de ramassage')}</summary>
+        <ol className="stop-list">{route.logistics?.map((stop,index) => <li key={stop.key}><span className="stop-number">{index + 1}</span>
+          <div className="stop-copy"><strong>{stop.reference || t('Warehouse','Entrepôt')}</strong><span>{stop.kind === 'pickup' ?
+            t('Retailer pickup','Ramassage chez le détaillant') : t('Warehouse stop','Arrêt à l’entrepôt')}</span></div>
+          {stop.point && <a className="button outline" target="_blank" rel="noopener noreferrer"
+            href={'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(stop.point.lat + ',' + stop.point.lng)}>
+            {t('Directions','Itinéraire')}</a>}</li>)}</ol>
+      </details>}
       {scan ? <section className="panel form-section scanner">
         <div className="section-title"><h2>{t('Scan mode', 'Mode de lecture')}</h2><Badge status={route.status} /></div>
         <div className="segmented" role="group" aria-label={t('Scan mode', 'Mode de lecture')}>
@@ -288,7 +330,8 @@ export function Driver({ accountId, scan, refresh, change, goScan }: {
               <Badge status={stop.status}/></div>
             <button className="button outline" aria-expanded={activeStop === stop.id} onClick={() => setActiveStop(activeStop === stop.id ? '' : stop.id)}>
               {t('Stop actions', 'Actions de l’arrêt')}</button>
-            {activeStop === stop.id && <DriverStopActions stop={stop} route={route} changed={change}/>}</li>)}
+            {activeStop === stop.id && <DriverStopActions stop={stop} route={route} changed={change} enqueue={enqueue}
+              pending={entries.some(entry => !entry.error && entry.path === routePath + '/stops/' + stop.order_id + '/attempt')}/>}</li>)}
         </ol></section>
       </>}
     </>}

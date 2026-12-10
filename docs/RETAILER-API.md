@@ -61,3 +61,17 @@ export function verifyDelivery(secret: string, timestamp: string, body: Buffer, 
 Keep the raw request bytes for verification. Deduplicate accepted events by `X-Delivery-Id`, which stays stable across attempts. Return a 2xx status after durable receipt. Delivery OS logs each attempt, retries unsuccessful events with backoff, and ends automatic attempts after the fifth send. A pending retry can be moved forward from the delivery log.
 
 To exercise retries locally, create a sandbox subscription with one simulated failure, send a test event, and open its delivery log. The first attempt records HTTP 503. Use **Retry now** or wait for scheduled retry. The next attempt records HTTP 204. Outbound HTTPS receivers require an exact origin in `WEBHOOK_ALLOWED_ORIGINS`.
+# Signed store sandbox
+
+In **Integrations → Shopify and WooCommerce**, create a simulated store with an `example.test` domain and copy its signing secret. Choose a service for each shipping code or product SKU. A single mapped shipping method takes precedence over the product mappings. Conflicting matches and out-of-area destinations are recorded in the activity log. Imports use existing order pricing, package IDs, tenant controls and delivery address validation.
+
+Send raw UTF-8 JSON to the connector’s sandbox URL shown in the UI. Compute Base64 HMAC-SHA256 over the exact bytes sent. Use the following headers with a fictional receipt ID and store domain.
+
+| Platform | URL | Headers |
+| --- | --- | --- |
+| Shopify | `POST /api/sandbox/stores/shopify/:id` | `X-Shopify-Hmac-SHA256`, `X-Shopify-Shop-Domain`, `X-Shopify-Webhook-Id`, `X-Shopify-Topic: orders/create` |
+| WooCommerce | `POST /api/sandbox/stores/woocommerce/:id` | `X-WC-Webhook-Signature`, `X-WC-Webhook-Source` (store URL), `X-WC-Webhook-Delivery-Id`, `X-WC-Webhook-Topic: order.created` |
+
+For Shopify, send `id`, `shipping_address`, `line_items` and optional `shipping_lines`, `email` and `note`. For WooCommerce, use `shipping`, `line_items` and optional `billing`, `shipping_lines` and `customer_note`. Use a Canadian address with Quebec province, a deliverable postal code format, a fictional contact and at most 30 pieces. Successful, duplicate and rejected orders have separate activity results. An invalid signature, a revoked connection, a store mismatch or an unsupported topic receives HTTP 403.
+
+The sandbox accepts simulated stores only. Key management and outbound status webhooks remain available in the existing integration workspace. Shopify and WooCommerce document their sender-side signature formats. [Shopify webhook verification](https://shopify.dev/docs/apps/build/webhooks/verify-deliveries) · [WooCommerce webhook API](https://developer.woocommerce.com/docs/apis/rest-api/v3/webhooks/)

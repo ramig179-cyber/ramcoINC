@@ -10,14 +10,16 @@ import { appendEvent } from './orders.ts'
 
 const pieceColumns = `p.id, p.reference, p.status, p.order_id, o.reference AS order_reference,
   o.status AS order_status, org.name AS organization, o.recipient, o.fulfillment_path,
-  w.code AS location, p.location_id, s.route_id`
+  w.code AS location, p.location_id, s.route_id, site.name AS warehouse`
 const pieceTables = `FROM packages p JOIN orders o ON o.id = p.order_id JOIN organizations org ON org.id = o.organization_id
-  LEFT JOIN warehouse_locations w ON w.id = p.location_id LEFT JOIN route_stops s ON s.order_id = o.id`
+  LEFT JOIN warehouse_locations w ON w.id = p.location_id LEFT JOIN warehouses site ON site.id=w.warehouse_id
+  LEFT JOIN route_stops s ON s.order_id = o.id`
 type InventoryRow = InventoryPiece & { order_status: string }
 
-function publicInventory({ id, reference, status, order_id, order_reference, organization, recipient, fulfillment_path, location, location_id, route_id }: InventoryRow): InventoryPiece {
-  return { id, reference, status, order_id, order_reference, organization, recipient, fulfillment_path, location, location_id, route_id }
+function publicInventory({ id, reference, status, order_id, order_reference, organization, recipient, fulfillment_path, location, location_id, route_id, warehouse }: InventoryRow): InventoryPiece {
+  return { id, reference, status, order_id, order_reference, organization, recipient, fulfillment_path, location, location_id, route_id, warehouse }
 }
+export const mainWarehouse = '00000000-0000-4000-8000-000000000001'
 
 async function findInventory(tx: Queryable, code: string, lock = false) {
   const piece = await one<InventoryRow>(tx, `SELECT ${pieceColumns} ${pieceTables}
@@ -26,14 +28,16 @@ async function findInventory(tx: Queryable, code: string, lock = false) {
   return piece
 }
 
-export function inventory(db: Database, actor: Actor, search: string, filter: 'incoming' | 'storage' | 'all') {
+export function inventory(db: Database, actor: Actor, search: string, filter: 'incoming' | 'storage' | 'all', warehouse?: string) {
   requireRole(actor, 'admin', 'warehouse')
   return withActor(db, actor, async tx => {
-    const pieces = await rows<InventoryRow>(tx, `SELECT ${pieceColumns} ${pieceTables} WHERE p.status <> 'voided'
+    const pieces = await rows<InventoryRow>(tx, `SELECT ${pieceColumns} ${pieceTables}
+      LEFT JOIN delivery_planning dp ON dp.order_id=o.id WHERE p.status <> 'voided'
       AND ($2 = 'all' OR ($2 = 'incoming' AND o.fulfillment_path = 'warehouse' AND p.status IN ('expected','picked_up','missing'))
       OR ($2 = 'storage' AND p.location_id IS NOT NULL))
       AND ($1 = '' OR p.scan_code = $1 OR strpos(lower(concat_ws(' ',p.reference,o.reference,o.external_reference,org.name,o.recipient,w.code)), lower($1)) > 0)
-      ORDER BY o.created_at DESC, p.serial LIMIT 250`, [search, filter])
+      AND ($3::uuid IS NULL OR coalesce(w.warehouse_id,(dp.profile->>'warehouse_id')::uuid,$4::uuid)=$3)
+      ORDER BY o.created_at DESC, p.serial LIMIT 250`, [search, filter, warehouse ?? null, mainWarehouse])
     return pieces.map(publicInventory)
   })
 }
@@ -41,7 +45,9 @@ export function inventory(db: Database, actor: Actor, search: string, filter: 'i
 export function warehouseLookups(db: Database, actor: Actor) {
   requireRole(actor, 'admin', 'warehouse')
   return withActor(db, actor, async tx => ({
-    locations: await rows<Location>(tx, 'SELECT id, code, name FROM warehouse_locations WHERE active ORDER BY code'),
+    locations: await rows<Location>(tx, `SELECT l.id,l.code,l.name,l.warehouse_id,w.name AS warehouse
+      FROM warehouse_locations l JOIN warehouses w ON w.id=l.warehouse_id WHERE l.active ORDER BY w.name,l.code`),
+    warehouses: await rows<{ id: string; name: string }>(tx, 'SELECT id,name FROM warehouses ORDER BY name'),
     routes: await rows<InventoryRoute>(tx, `SELECT r.id, r.name, v.name AS vehicle, r.service_date::text,
       count(p.id) FILTER (WHERE p.status IN ('loaded','delivered'))::int AS loaded, count(p.id)::int AS pieces
       FROM routes r JOIN vehicles v ON v.id = r.vehicle_id JOIN route_stops s ON s.route_id = r.id
@@ -53,7 +59,8 @@ export function warehouseLookups(db: Database, actor: Actor) {
 export function addLocation(db: Database, actor: Actor, form: z.infer<typeof newLocation>) {
   requireRole(actor, 'admin')
   return withActor(db, actor, async tx => {
-    const location = await one<Location>(tx, 'INSERT INTO warehouse_locations (code, name) VALUES ($1,$2) RETURNING id, code, name', [form.code, form.name])
+    const location = await one<Location>(tx, `INSERT INTO warehouse_locations (code,name,warehouse_id)
+      VALUES ($1,$2,$3) RETURNING id,code,name,warehouse_id`, [form.code, form.name, form.warehouse_id ?? mainWarehouse])
     await tx.query("INSERT INTO admin_events (actor_id, kind, details) VALUES ($1, 'warehouse_location_created', $2)",
       [actor.id, JSON.stringify(location)])
     return location
@@ -89,8 +96,8 @@ export function inventoryOperation(db: Database, actor: Actor, form: z.infer<typ
     const piece = await findInventory(tx, form.code, true)
     const defaultLocation = { receive: 'RECEIVING', receive_return: 'RETURNS', damage: 'QUARANTINE' }[form.mode as 'receive' | 'receive_return' | 'damage']
     const target = form.location_id || defaultLocation ? await one<Location>(tx,
-      'SELECT id, code, name FROM warehouse_locations WHERE active AND (id = $1 OR ($1 IS NULL AND code = $2))',
-      [form.location_id, defaultLocation ?? null]) : undefined
+      'SELECT id, code, name FROM warehouse_locations WHERE active AND (id = $1 OR ($1 IS NULL AND code = $2 AND warehouse_id=$3))',
+      [form.location_id, defaultLocation ?? null, form.warehouse_id ?? mainWarehouse]) : undefined
     const locationId = form.mode === 'missing' ? null : target?.id
     if (form.mode !== 'missing' && !locationId) throw new ApiError(400, 'choose_location')
     const status = {

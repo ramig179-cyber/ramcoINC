@@ -289,6 +289,8 @@ export function Tracking({ toggle }: { toggle: () => void }) {
   const [data, setData] = useState<TrackingStatus>()
   const [error, setError] = useState<unknown>()
   const [loading, setLoading] = useState(true)
+  const [responding, setResponding] = useState(false)
+  const [reschedule, setReschedule] = useState(false)
   useEffect(() => {
     const updateToken = () => setToken(location.hash.slice(1))
     window.addEventListener('hashchange', updateToken)
@@ -313,12 +315,38 @@ export function Tracking({ toggle }: { toggle: () => void }) {
     const interval = window.setInterval(load, 15_000)
     return () => { active = false; window.clearInterval(interval) }
   }, [token])
+  async function respond(kind: 'confirm' | 'reschedule', requested_date?: string) {
+    if (!data?.date || responding) return
+    setResponding(true); setError(undefined)
+    try {
+      await api('/tracking/respond','POST',{ token, response: { kind, date: data.date, requested_date } })
+      setData({ ...data, response: kind }); setReschedule(false)
+    } catch (error) { setError(error) } finally { setResponding(false) }
+  }
   return <div className="tracking-layout"><header className="topbar"><Brand/><button className="button outline" onClick={toggle}>{lang === 'en' ? 'FR' : 'EN'}</button></header>
     <main className="tracking-content"><div className="page-title"><div><h1>{t('Track your delivery', 'Suivre votre livraison')}</h1>
       {data && <p>{data.reference}</p>}</div></div><ErrorNote error={error}/>
       {loading ? <Busy/> : data && <section className="panel form-section"><h2>{t('Current status', 'Statut actuel')} <Badge status={data.status}/></h2>
         <div className="definition"><span>{t('Scheduled date', 'Date prévue')}</span><strong>{data.date ? displayDate(data.date, lang) : t('To be scheduled', 'À planifier')}</strong></div>
         <div className="definition"><span>{t('Delivery window', 'Plage horaire')}</span><strong>{data.window || t('To be confirmed', 'À confirmer')}</strong></div>
+        {data.eta_at && <div className="definition"><span>{data.eta_mode === 'road' ?
+          t('Estimated arrival', 'Arrivée estimée') : t('Approximate arrival', 'Arrivée approximative')}</span>
+          <strong>{displayDate(data.eta_at, lang, true)}</strong></div>}
+        {data.can_respond && data.date && <div className="section-form">
+          {data.response && <p role="status">{data.response === 'confirm' ? t('Delivery date confirmed.', 'Date de livraison confirmée.') :
+            t('Reschedule request received. Your appointment remains scheduled until dispatch confirms a change.',
+              'Demande de report reçue. Le rendez-vous reste prévu jusqu’à la confirmation de la répartition.')}</p>}
+          <div className="actions">
+            <button className="button primary" disabled={responding || data.response === 'confirm'} onClick={() => void respond('confirm')}>
+              {t('Confirm delivery date','Confirmer la date de livraison')}</button>
+            <button className="button outline" disabled={responding} onClick={() => setReschedule(!reschedule)}>
+              {t('Request a different date','Demander une autre date')}</button></div>
+          {reschedule && <form className="action-form" onSubmit={e => {
+            e.preventDefault()
+            void respond('reschedule', String(new FormData(e.currentTarget).get('date')))
+          }}><label className="field">{t('Preferred date','Date souhaitée')}<input name="date" type="date" required/></label>
+            <button className="button outline" disabled={responding}>{t('Send request','Envoyer la demande')}</button></form>}
+        </div>}
         <ol className="timeline">{data.events.map((event, index) => <li key={event.created_at + index}><strong>{label(event.kind)}</strong>
           <time>{displayDate(event.created_at, lang, true)}</time></li>)}</ol>
       </section>}

@@ -7,10 +7,11 @@ import type { Actor, Database, Queryable } from './db.ts'
 import { ApiError, requireRole } from './errors.ts'
 import { appendEvent } from './orders.ts'
 import { checkRouteProfit } from './route-finance.ts'
+import { checkApprovedPlan } from './routing.ts'
 
 type RouteRow = Omit<Route, 'stops'>
 const routeFields = `r.id, r.name, r.service_date::text, r.vehicle_id, r.driver_id,
-  r.driver_name AS driver, v.name AS vehicle, r.status, r.requires_completion`
+  r.driver_name AS driver, v.name AS vehicle, r.status, r.requires_completion, r.logistics`
 const routeTables = 'FROM routes r JOIN vehicles v ON v.id = r.vehicle_id'
 const stopFields = `s.route_id, s.id, s.order_id, s.position, o.reference, o.recipient, o.street, o.unit,
   o.city, o.postal_code, o.status, o."window", o.instructions, o.phone, o.email,
@@ -35,7 +36,13 @@ export function listRoutes(db: Database, actor: Actor) {
       `SELECT ${stopFields} FROM route_stops s JOIN orders o ON o.id = s.order_id
       JOIN packages p ON p.order_id = o.id AND p.status <> 'voided'
       WHERE s.route_id = ANY($1::uuid[]) GROUP BY s.id, o.id ORDER BY s.position`, [routes.map(route => route.id)]) : []
-    return routes.map(route => ({ ...route, stops: stops.filter(stop => stop.route_id === route.id) }))
+    const byRoute = new Map<string, RouteStop[]>()
+    for (const stop of stops) {
+      const group = byRoute.get(stop.route_id) ?? []
+      group.push(stop)
+      byRoute.set(stop.route_id, group)
+    }
+    return routes.map(route => ({ ...route, stops: byRoute.get(route.id) ?? [] }))
   })
 }
 
@@ -103,6 +110,28 @@ export function moveStop(db: Database, actor: Actor, routeId: string, stopId: st
   })
 }
 
+export function reassignStop(db: Database, actor: Actor, routeId: string, stopId: string, destination: string) {
+  requireRole(actor, 'admin')
+  if (routeId === destination) throw new ApiError(400, 'invalid_fields')
+  return withActor(db, actor, async tx => {
+    const [first, second] = [routeId, destination].sort()
+    const locked = [await findRoute(tx, first), await findRoute(tx, second)]
+    if (locked.some(route => route.status !== 'draft')) throw new ApiError(409, 'route_locked')
+    const target = locked.find(route => route.id === destination)!
+    const stop = await one<{ order_id: string; delivery_date: string | null }>(tx, `SELECT s.order_id,o.delivery_date::text
+      FROM route_stops s JOIN orders o ON o.id=s.order_id WHERE s.route_id=$1 AND s.id=$2 FOR UPDATE OF o`, [routeId, stopId])
+    if (!stop) throw new ApiError(404, 'not_found')
+    if (stop.delivery_date && stop.delivery_date !== target.service_date) throw new ApiError(409, 'planning_conflict')
+    await tx.query(`UPDATE route_stops SET route_id=$2,position=(SELECT coalesce(max(position),0)+1 FROM route_stops WHERE route_id=$2)
+      WHERE id=$1`, [stopId, destination])
+    await tx.query('UPDATE orders SET version=version+1,updated_at=now() WHERE id=$1', [stop.order_id])
+    await appendEvent(tx, actor.id, stop.order_id, 'scheduled', { details: {
+      replaced_route_id: routeId, route_id: destination, service_date: target.service_date,
+    } })
+    await tx.query('UPDATE route_plans SET invalidated=true WHERE route_id IN ($1,$2)', [routeId, destination])
+  })
+}
+
 export function publishRoute(db: Database, actor: Actor, routeId: string, profitOverrideReason?: string) {
   requireRole(actor, 'admin')
   return withActor(db, actor, async tx => {
@@ -111,6 +140,7 @@ export function publishRoute(db: Database, actor: Actor, routeId: string, profit
     if (route.status !== 'draft') throw new ApiError(409, 'route_locked')
     const stops = await rows<{ order_id: string }>(tx, 'SELECT order_id FROM route_stops WHERE route_id = $1', [routeId])
     if (!stops.length) throw new ApiError(409, 'route_empty')
+    await checkApprovedPlan(tx, routeId, actor, profitOverrideReason)
     await checkRouteProfit(tx, actor, routeId, profitOverrideReason)
     await tx.query("UPDATE routes SET status = 'published' WHERE id = $1", [routeId])
     for (const stop of stops) await appendEvent(tx, actor.id, stop.order_id, 'route_published', { details: { route_id: routeId } })

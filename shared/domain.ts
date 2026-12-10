@@ -87,6 +87,7 @@ export type Route = {
   id: string
   name: string
   service_date: string
+  logistics?: { key: string; kind: 'warehouse' | 'pickup'; reference: string; point: { lat: number; lng: number } | null; arrival: number | null }[]
   vehicle_id: string
   driver_id: string
   driver: string

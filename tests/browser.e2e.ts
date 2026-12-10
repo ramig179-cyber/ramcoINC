@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { mkdir, mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises'
@@ -9,6 +10,7 @@ import express from 'express'
 import { chromium } from 'playwright-core'
 import QRCode from 'qrcode'
 import type { OrderDetail } from '../shared/domain.ts'
+import { localDate } from '../shared/config.ts'
 import { importColumns } from '../shared/import-format.ts'
 import { createApp } from '../server/app.ts'
 import { seedAccounts } from '../server/auth.ts'
@@ -166,6 +168,10 @@ test('desktop orders, warehouse, dispatch, mobile camera and offline delivery co
       await page.getByRole('button', { name: 'My routes' }).click()
       await page.getByRole('button', { name: 'Start route' }).click()
       await page.getByText('In progress', { exact: true }).waitFor()
+      await page.context().grantPermissions(['geolocation'])
+      await page.context().setGeolocation({ latitude: 45.51, longitude: -73.59, accuracy: 15 })
+      await page.getByRole('button', { name: 'Start sharing', exact: true }).click()
+      await page.getByText('Sharing in the foreground', { exact: true }).waitFor()
       await page.getByRole('button', { name: 'Scan package', exact: true }).click()
       await page.getByRole('button', { name: 'Deliver', exact: true }).click()
       for (const piece of order.packages) {
@@ -176,6 +182,11 @@ test('desktop orders, warehouse, dispatch, mobile camera and offline delivery co
       }
       await page.getByRole('button', { name: 'My routes' }).click()
       await page.getByRole('button', { name: 'Stop actions' }).click()
+      await page.context().setOffline(true)
+      await page.getByText('Report an exception', { exact: true }).click()
+      await page.getByLabel('Notes', { exact: true }).fill('Fictional offline exception')
+      await page.getByRole('button', { name: 'Send report' }).click()
+      await page.getByText('1 delivery proofs and reports pending').waitFor()
       await page.getByText('Complete stop or report failed delivery', { exact: true }).click()
       await page.getByLabel('Delivery picture').setInputFiles({
         name: 'fictional-picture.png', mimeType: 'image/png', buffer: await QRCode.toBuffer('Fictional proof test'),
@@ -190,7 +201,13 @@ test('desktop orders, warehouse, dispatch, mobile camera and offline delivery co
       await page.mouse.move(area.x + 105, area.y + 48, { steps: 8 })
       await page.mouse.up()
       await page.getByLabel('Signer name').fill('Ari Démo')
-      await page.getByRole('button', { name: 'Confirm delivery outcome' }).click()
+      await page.waitForFunction(async () => Boolean(await caches.match('/')))
+      await page.getByRole('button', { name: 'Queue delivery outcome' }).click()
+      await page.getByText('2 delivery proofs and reports pending').waitFor()
+      await page.reload()
+      await page.getByRole('heading', { name: 'My routes' }).waitFor()
+      await page.getByText('2 delivery proofs and reports pending').waitFor()
+      await page.context().setOffline(false)
       await page.getByText('Completed', { exact: true }).waitFor()
       await page.getByRole('button', { name: 'Sign out', exact: true }).click()
       await page.getByRole('button', { name: /Maison Nordique/ }).click()
@@ -261,6 +278,63 @@ test('finance dashboard issues an invoice, records a partial payment and shows t
     await mobile.getByText('Solde à payer', { exact: true }).waitFor()
     assert.equal(await mobile.getByText('Enregistrer un paiement', { exact: true }).count(), 0)
     assert.ok(await mobile.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+  } finally {
+    await browser.close()
+    server.closeAllConnections()
+    await new Promise<void>(done => server.close(() => done()))
+    await db.close()
+  }
+})
+
+test('retailer store sandbox feeds the bilingual dispatch planner', { timeout: 70_000 }, async () => {
+  const db = await openDatabase()
+  const app = createApp(db)
+  app.use(express.static(resolve('dist')))
+  const server = createServer(app)
+  await seedAccounts(db, true)
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
+  const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port
+  const browser = await chromium.launch({ channel: process.env.DELIVERY_BROWSER_CHANNEL || 'chrome',
+    ...(process.env.DELIVERY_BROWSER_EXECUTABLE ? { executablePath: process.env.DELIVERY_BROWSER_EXECUTABLE } : {}),
+  })
+  try {
+    const page = await browser.newPage({ viewport: { width: 1380, height: 900 } })
+    const pageErrors: string[] = []
+    page.on('pageerror', error => pageErrors.push(error.message))
+    await page.goto(url)
+    await page.getByRole('button', { name: /Maison Nordique/ }).click()
+    await page.getByRole('button', { name: 'Integrations', exact: true }).click()
+    await page.getByRole('heading', { name: 'Shopify and WooCommerce' }).waitFor()
+    await page.getByLabel('Store name', { exact: true }).fill('Fictional browser store')
+    await page.getByLabel('Store domain').fill('browser-store.example.test')
+    await page.getByLabel('Pickup name or address').fill('Fictional pickup')
+    await page.getByRole('button', { name: 'Save store connection' }).click()
+    await page.getByRole('button', { name: 'Hide secret' }).click()
+    await page.getByLabel('Fictional order ID').fill('test-' + randomUUID())
+    await page.getByRole('button', { name: 'Simulate signed order' }).click()
+    await page.getByRole('status').filter({ hasText: 'Imported' }).waitFor()
+    await page.getByRole('button', { name: 'Simulate signed order' }).click()
+    await page.getByRole('status').filter({ hasText: 'Duplicate ignored' }).waitFor()
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    await page.getByRole('button', { name: /Administrator/ }).click()
+    await page.getByRole('button', { name: 'Dispatch', exact: true }).click()
+    await page.getByRole('button', { name: 'New route', exact: true }).click()
+    await page.getByLabel('Route name').fill('Fictional planner route')
+    await page.getByLabel('Route date').fill(localDate())
+    await page.getByLabel('Truck', { exact: true }).selectOption({ label: 'Truck 01' })
+    await page.getByLabel('Driver', { exact: true }).selectOption({ label: 'Noah Tremblay' })
+    await page.getByRole('button', { name: 'Create route', exact: true }).click()
+    await page.getByText('Intelligent route planner', { exact: true }).click()
+    await page.getByText('Montréal · 1 deliveries', { exact: false }).click()
+    await page.getByRole('button', { name: 'Select this group' }).click()
+    await page.getByRole('button', { name: 'Preview route plan' }).click()
+    await page.getByText('Approximate local routing', { exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Approve draft plan' }).click()
+    await page.getByText(/Route plan approved and saved as a draft/).waitFor()
+    await page.getByRole('button', { name: 'Switch to French' }).click()
+    await page.getByText('Planification intelligente', { exact: true }).waitFor()
+    await page.getByText('Estimation locale approximative', { exact: true }).waitFor()
+    assert.deepEqual(pageErrors, [])
   } finally {
     await browser.close()
     server.closeAllConnections()

@@ -242,6 +242,8 @@ test('expense allocation counts each cost once, recurring entries and profitabil
   const b = await json<RouteFinance>('/commercial/routes/' + second.id, 200, admin)
   assert.equal(a.actual_labour_cents, 900)
   assert.equal(a.recorded_vehicle_cents, 1200)
+  assert.equal(a.projected_labour_cents, 900)
+  assert.equal(a.projected_vehicle_cents, 1200)
   assert.equal(a.allocated_overhead_cents + b.allocated_overhead_cents, 1201)
   assert.equal(a.actual_cost_cents + b.actual_cost_cents, 3301)
   assert.equal(a.warning, true)

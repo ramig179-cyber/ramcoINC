@@ -9,6 +9,8 @@ import { seedAccounts } from './auth.ts'
 import { openDatabase } from './db.ts'
 import { seedOrders } from './seed.ts'
 import { startCommercialJobs } from './commercial-jobs.ts'
+import { localRouting, roadRouting } from './routing-provider.ts'
+import { notificationRelay } from './notifications.ts'
 
 const env = process.env
 const host = env.HOST ?? '127.0.0.1'
@@ -36,7 +38,12 @@ const webhookOrigins = (env.WEBHOOK_ALLOWED_ORIGINS ?? '').split(',').map(value 
   }
   return target.origin
 })
-const app = createApp(db, { demo, secure, dev, origin, webhookOrigins })
+const routing = env.ROUTING_OSRM_URL ? roadRouting(env.ROUTING_OSRM_URL) : localRouting
+if (env.NOTIFICATION_RELAY_URL && (demo || !env.NOTIFICATION_RELAY_TOKEN || !origin)) {
+  throw new Error('The notification relay requires a private instance with APP_ORIGIN and a relay token.')
+}
+const notifications = env.NOTIFICATION_RELAY_URL ? notificationRelay(env.NOTIFICATION_RELAY_URL, env.NOTIFICATION_RELAY_TOKEN!) : undefined
+const app = createApp(db, { demo, secure, dev, origin, webhookOrigins, routing })
 const server = tls ? httpsServer(tls, app) : httpServer(app)
 const vite = dev ? await (await import('vite')).createServer({ configLoader: 'native', server: { middlewareMode: true, hmr: { server } } }) : null
 if (vite) {
@@ -52,8 +59,9 @@ if (vite) {
   })
 }
 server.listen(port, host, () => console.info('Delivery OS · ' + (origin ?? `${secure ? 'https' : 'http'}://${host}:${port}`)))
-const stopCommercialJobs = startCommercialJobs(db, webhookOrigins)
+const stopCommercialJobs = startCommercialJobs(db, webhookOrigins, origin ?? `${secure ? 'https' : 'http'}://${host}:${port}`, notifications)
 const shutdown = () => {
+  server.closeAllConnections()
   server.close(async () => {
     await stopCommercialJobs()
     await vite?.close()

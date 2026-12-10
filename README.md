@@ -40,6 +40,8 @@ The [Milestone 2 guide](docs/MILESTONE-2.md) walks through warehouse receiving, 
 
 Use the [Milestone 3 guide](docs/MILESTONE-3.md) for billing, expenses, route targets, and account statements. The [retailer API guide](docs/RETAILER-API.md) includes sandbox credentials and webhook examples. Record physical checks separately in the [Milestone 2 acceptance checklist](docs/MILESTONE-2-PHYSICAL-ACCEPTANCE.md).
 
+Use the [Milestone 4 guide](docs/MILESTONE-4.md) for dispatch planning, live GPS, notification simulation, store connectors, and the offline driver workflow.
+
 ## Pricing
 
 | Service | Base includes first two pieces | Extra piece |
@@ -60,7 +62,7 @@ pnpm build
 pnpm test:browser
 ```
 
-The API tests use an isolated PostgreSQL database in memory. The browser test requires installed Google Chrome. Set `DELIVERY_BROWSER_CHANNEL=msedge` to use Edge or set `DELIVERY_BROWSER_EXECUTABLE` to a custom Chromium executable. It creates an isolated server, feeds a generated label code through a simulated camera, and disconnects the browser to exercise scan synchronization.
+The API tests use an isolated PostgreSQL database in memory. The browser suite requires installed Google Chrome. Set `DELIVERY_BROWSER_CHANNEL=msedge` to use Edge or set `DELIVERY_BROWSER_EXECUTABLE` to a custom Chromium executable. The suite uses an isolated server, a simulated camera and GPS position, and an offline reload to test synchronization.
 
 ## Modify the application
 

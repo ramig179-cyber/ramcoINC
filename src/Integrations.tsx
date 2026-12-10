@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Copy, KeyRound, Webhook } from 'lucide-react'
 import type { Account } from '../shared/domain.ts'
 import { integrationScopes, webhookEvents } from '../shared/integration-options.ts'
 import type { KeyMetadata, WebhookDelivery, WebhookSubscription } from '../shared/integration-options.ts'
 import { api, displayDate, RequestError, useData } from './client.ts'
-import { Empty, ErrorNote, Success, useLanguage } from './ui.tsx'
+import { Busy, Empty, ErrorNote, Success, useLanguage } from './ui.tsx'
+const StoreConnections = lazy(async () => ({ default: (await import('./StoreConnections.tsx')).StoreConnections }))
 
 export function Integrations({ account }: { account: Account }) {
   const { t, lang } = useLanguage()
@@ -125,5 +126,6 @@ export function Integrations({ account }: { account: Account }) {
       }, t('Retry queued.', 'Nouvelle tentative mise en file.'))}>{t('Retry now', 'Réessayer maintenant')}</button>}</li>)}</ul> :
         <Empty title={t('No delivery attempts yet', 'Aucune tentative de livraison')}/>}
     </section>}
+    <Suspense fallback={<Busy/>}><StoreConnections account={account} demo={Boolean(cfg.data?.demo)}/></Suspense>
   </>
 }

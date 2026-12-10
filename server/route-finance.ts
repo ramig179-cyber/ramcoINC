@@ -75,12 +75,12 @@ async function allocatedCosts(tx: Queryable, range: FinanceRange, routes: RouteR
 function calculateRoute(route: RouteRow, costs: Allocations, settings: CommercialSettings): RouteFinance {
   const { direct, shared } = costs
   const overhead = total(shared)
-  const projectedLabour = (shared.driver ? 0 : ratioRound(settings.driver_hour_cents, route.estimated_driver_minutes, 60))
-    + (shared.helper ? 0 : ratioRound(settings.helper_hour_cents, route.estimated_helper_minutes, 60))
+  const projectedLabour = (direct.driver || (shared.driver ? 0 : ratioRound(settings.driver_hour_cents, route.estimated_driver_minutes, 60)))
+    + (direct.helper || (shared.helper ? 0 : ratioRound(settings.helper_hour_cents, route.estimated_helper_minutes, 60))) + direct.payroll
   const actualLabour = (direct.driver || (shared.driver ? 0 : ratioRound(settings.driver_hour_cents, route.actual_driver_minutes ?? 0, 60)))
     + (direct.helper || (shared.helper ? 0 : ratioRound(settings.helper_hour_cents, route.actual_helper_minutes ?? 0, 60))) + direct.payroll
-  const projectedVehicle = route.estimated_vehicle_cents ?? (shared.vehicle ? 0 :
-    settings.vehicle_day_cents + ratioRound(settings.vehicle_hour_cents, route.estimated_driver_minutes, 60))
+  const projectedVehicle = direct.vehicle || (shared.vehicle ? 0 : route.estimated_vehicle_cents ??
+    (settings.vehicle_day_cents + ratioRound(settings.vehicle_hour_cents, route.estimated_driver_minutes, 60)))
   const recordedVehicle = direct.vehicle || (shared.vehicle ? 0 : route.actual_vehicle_cents ??
     (route.actual_driver_minutes === null ? 0 : settings.vehicle_day_cents + ratioRound(settings.vehicle_hour_cents, route.actual_driver_minutes, 60)))
   const projectedCost = projectedLabour + projectedVehicle + overhead + direct.other

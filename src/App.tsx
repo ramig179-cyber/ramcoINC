@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import { AlertCircle, ArrowRight, Box, ClipboardList, Ellipsis, FileSpreadsheet, Globe2, LayoutDashboard, LogOut, MapPin, PackageCheck, Plus,
+import { AlertCircle, ArrowRight, Bell, Box, ClipboardList, Ellipsis, FileSpreadsheet, Globe2, LayoutDashboard, LogOut, MapPin, PackageCheck, Plus,
   Receipt, RotateCcw, ScanLine, Search, ShieldCheck, Tag, Truck, Webhook, WifiOff } from 'lucide-react'
 import { demoAccounts, demoPassword } from '../shared/config.ts'
 import type { Account, Language, OrderDetail, Role } from '../shared/domain.ts'
@@ -14,9 +14,12 @@ import { Exceptions, GlobalSearch, Returns, Tracking } from './Operations.tsx'
 import { Access, Pricing } from './Settings.tsx'
 import { Brand, Busy, ErrorNote, LanguageContext, Success, useLanguage } from './ui.tsx'
 import { Warehouse } from './Warehouse.tsx'
+import { clearDriverData, resumeDriver } from './offline.ts'
+import { LiveTrucks } from './LiveTrucks.tsx'
+const Notifications = lazy(async () => ({ default: (await import('./Notifications.tsx')).Notifications }))
 
 type Page = 'overview' | 'orders' | 'new' | 'detail' | 'edit' | 'dispatch' | 'pricing' | 'access' | 'driver' | 'scan' | 'warehouse' |
-  'returns' | 'exceptions' | 'search' | 'imports' | 'finance' | 'integrations'
+  'returns' | 'exceptions' | 'search' | 'imports' | 'finance' | 'integrations' | 'notifications'
 
 const home: Record<Role, Page> = { admin: 'overview', retailer: 'overview', driver: 'driver', warehouse: 'warehouse', finance: 'finance' }
 
@@ -106,6 +109,7 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
     { page: 'imports', name: t('Import', 'Importer'), icon: FileSpreadsheet, secondary: true },
     { page: 'pricing', name: t('Pricing', 'Tarifs'), icon: Tag, secondary: true },
     { page: 'integrations', name: t('Integrations', 'Intégrations'), icon: Webhook, secondary: true },
+    { page: 'notifications', name: t('Notifications', 'Notifications'), icon: Bell, secondary: true },
     { page: 'access', name: t('Access', 'Accès'), icon: ShieldCheck, secondary: true },
   ] as const : account.role === 'retailer' ? [
     { page: 'overview', name: t('Overview', 'Aperçu'), icon: LayoutDashboard },
@@ -115,6 +119,7 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
     { page: 'returns', name: t('Returns', 'Retours'), icon: RotateCcw },
     { page: 'finance', name: t('Invoices', 'Factures'), icon: Receipt, secondary: true },
     { page: 'integrations', name: t('Integrations', 'Intégrations'), icon: Webhook, secondary: true },
+    { page: 'notifications', name: t('Notifications', 'Notifications'), icon: Bell, secondary: true },
   ] as const : account.role === 'driver' ? [
     { page: 'driver', name: t('My routes', 'Mes tournées'), icon: Truck },
     { page: 'scan', name: t('Scan', 'Scanner'), icon: ScanLine },
@@ -140,14 +145,25 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
     return () => { events.close() }
   }, [account.id, account.role])
   async function logout() {
-    try { await api('/logout', 'POST'); signedOut() } catch (error) { setError(error) }
+    try {
+      await api('/logout', 'POST')
+      if (account.role === 'driver') await clearDriverData(account.id).catch(() => undefined)
+      signedOut()
+    } catch (error) {
+      if (account.role === 'driver' && error instanceof RequestError && error.code === 'connection') {
+        sessionStorage.setItem('delivery-sign-out-pending', '1')
+        await clearDriverData(account.id).catch(() => undefined)
+        signedOut()
+      } else setError(error)
+    }
   }
   const selection = ['detail', 'edit'].includes(page) ? 'orders' : page
   let content: ReactNode
   switch (page) {
     case 'overview': case 'orders':
-      content = <Orders key={page} account={account} list={page === 'orders'} refresh={refresh} openOrder={getOrder}
+      content = <><Orders key={page} account={account} list={page === 'orders'} refresh={refresh} openOrder={getOrder}
         create={() => navigate('new')} seeAll={() => navigate('orders')} dispatch={() => navigate('dispatch')} />
+        {page === 'overview' && account.role === 'admin' && <LiveTrucks/>}</>
       break
     case 'new': case 'edit':
       content = <OrderForm key={page} account={account} order={page === 'edit' ? editing : undefined}
@@ -168,6 +184,7 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
     case 'imports': content = <Imports admin={account.role === 'admin'} refresh={refresh} changed={change} open={getOrder}/>; break
     case 'finance': content = <Finance account={account}/>; break
     case 'integrations': content = <Integrations account={account}/>; break
+    case 'notifications': content = <Suspense fallback={<Busy/>}><Notifications account={account} openOrder={getOrder} demo={demo}/></Suspense>; break
   }
   return <div className="workspace">
     <a className="skip" href="#main">{t('Skip to content', 'Aller au contenu')}</a>
@@ -193,7 +210,7 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
       </header>
       <main className="content" id="main">
         {!online && <div className="notice error" role="status"><WifiOff size={17} />{account.role === 'driver' ?
-          t('Offline. Queue scans and reconnect to verify them.', 'Hors ligne. Mettez les scans en file et reconnectez-vous pour les vérifier.') :
+          t('Offline. Reconnect to verify queued scans, delivery proof and reports.', 'Hors ligne. Reconnectez-vous pour vérifier les scans, preuves et signalements en attente.') :
           t('Offline. Reconnect before saving.', 'Hors ligne. Reconnectez-vous avant d’enregistrer.')}</div>}
         <ErrorNote error={error} />{content}
       </main>
@@ -206,17 +223,43 @@ export function App() {
   const [lang, setLang] = useState<Language>(() => localStorage.getItem('delivery-lang') === 'fr' ? 'fr' : 'en')
   const [session, setSession] = useState<Account | null | undefined>(undefined)
   const [error, setError] = useState<unknown>()
-  const { data: config } = useData<{ demo: boolean }>(tracking ? null : '/config')
-  const signedIn = (account: Account) => { bindRequestAccount(account.id); setError(undefined); setSession(account) }
+  const [configRefresh, refreshConfig] = useState(0)
+  const { data: config } = useData<{ demo: boolean }>(tracking ? null : '/config', configRefresh)
+  const signedIn = (account: Account) => {
+    const saved = resumeDriver()
+    if (saved && saved.id !== account.id) void clearDriverData(saved.id).catch(() => undefined)
+    sessionStorage.removeItem('delivery-sign-out-pending')
+    bindRequestAccount(account.id); setError(undefined); setSession(account)
+  }
   useEffect(() => {
     if (tracking) return
     let active = true
-    api<Account>('/session').then(account => { if (active) signedIn(account) }).catch(error => {
-      if (!active) return
-      if (!(error instanceof RequestError && error.code === 'sign_in_required')) setError(error)
-      setSession(null)
-    })
-    return () => { active = false }
+    async function restore() {
+      try {
+        if (sessionStorage.getItem('delivery-sign-out-pending')) {
+          await api('/logout', 'POST')
+          sessionStorage.removeItem('delivery-sign-out-pending')
+        }
+        const account = await api<Account>('/session')
+        if (active) signedIn(account)
+      } catch (error) {
+        if (!active) return
+        if (error instanceof RequestError && error.code === 'connection') {
+          const saved = resumeDriver()
+          if (saved && !sessionStorage.getItem('delivery-sign-out-pending')) {
+            bindRequestAccount(saved.id); setSession(saved); return
+          }
+        }
+        const saved = resumeDriver()
+        if (saved) void clearDriverData(saved.id).catch(() => undefined)
+        if (!(error instanceof RequestError && error.code === 'sign_in_required')) setError(error)
+        bindRequestAccount(null); setSession(null)
+      }
+    }
+    void restore()
+    const reconnect = () => { refreshConfig(value => value + 1); void restore() }
+    window.addEventListener('online', reconnect)
+    return () => { active = false; window.removeEventListener('online', reconnect) }
   }, [tracking])
   useEffect(() => { document.documentElement.lang = lang; localStorage.setItem('delivery-lang', lang) }, [lang])
   const toggle = () => setLang(lang === 'en' ? 'fr' : 'en')

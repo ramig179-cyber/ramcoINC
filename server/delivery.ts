@@ -40,6 +40,7 @@ function imageBytes(data: string, format: 'jpeg' | 'png') {
 
 export function submitAttempt(db: Database, actor: Actor, routeId: string, orderId: string, form: z.infer<typeof attemptInput>) {
   requireRole(actor, 'driver')
+  const requestHash = createHash('sha256').update(JSON.stringify(form)).digest('hex')
   const photos = form.photo ? [form.photo, ...form.photos] : form.photos
   const files = [
     ...photos.map(photo => ({ kind: 'photo', type: 'jpeg', body: imageBytes(photo, 'jpeg') })),
@@ -47,10 +48,11 @@ export function submitAttempt(db: Database, actor: Actor, routeId: string, order
   ]
   return withActor(db, actor, async tx => {
     const order = await assignedOrder(tx, routeId, orderId)
-    const previous = await one<{ id: string; order_id: string; route_id: string; actor_id: string }>(tx,
-      'SELECT id, order_id, route_id, actor_id FROM delivery_attempts WHERE operation_id = $1', [form.operation_id])
+    const previous = await one<{ id: string; order_id: string; route_id: string; actor_id: string; request_hash: string | null }>(tx,
+      'SELECT id,order_id,route_id,actor_id,request_hash FROM delivery_attempts WHERE operation_id = $1', [form.operation_id])
     if (previous) {
-      if (previous.order_id !== orderId || previous.route_id !== routeId || previous.actor_id !== actor.id) throw new ApiError(409, 'operation_conflict')
+      if (previous.order_id !== orderId || previous.route_id !== routeId || previous.actor_id !== actor.id ||
+          (previous.request_hash && previous.request_hash !== requestHash)) throw new ApiError(409, 'operation_conflict')
       return { id: previous.id, already_done: true }
     }
     if (order.route.status !== 'in_progress' || order.status !== 'out_for_delivery') throw new ApiError(409, 'attempt_locked')
@@ -60,9 +62,9 @@ export function submitAttempt(db: Database, actor: Actor, routeId: string, order
       (form.outcome === 'partial' && (!verified || verified === pieces.length)) ||
       (form.outcome === 'failed' && verified !== 0)) throw new ApiError(409, 'attempt_pieces')
     const attempt = await one<{ id: string }>(tx, `INSERT INTO delivery_attempts
-      (operation_id, order_id, route_id, actor_id, outcome, reason_code, notes, signer, proof_unavailable)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-    [form.operation_id, orderId, routeId, actor.id, form.outcome, form.reason_code, form.notes, form.signer, form.proof_unavailable])
+      (operation_id, order_id, route_id, actor_id, outcome, reason_code, notes, signer, proof_unavailable, request_hash)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+    [form.operation_id, orderId, routeId, actor.id, form.outcome, form.reason_code, form.notes, form.signer, form.proof_unavailable, requestHash])
     for (const file of files) if (file.body) {
       await tx.query('INSERT INTO proof_files (attempt_id, order_id, kind, content_type, data) VALUES ($1,$2,$3,$4,$5)',
         [attempt.id, orderId, file.kind, 'image/' + file.type, file.body])
@@ -95,9 +97,9 @@ export function privateProof(db: Database, actor: Actor, proofId: string) {
   })
 }
 
-async function addException(tx: Queryable, actor: Actor, orderId: string, routeId: string | null, code: string, notes: string) {
-  const item = await one<{ id: string }>(tx, `INSERT INTO delivery_exceptions (order_id, route_id, actor_id, code, notes)
-    VALUES ($1,$2,$3,$4,$5) RETURNING id`, [orderId, routeId, actor.id, code, notes])
+async function addException(tx: Queryable, actor: Actor, orderId: string, routeId: string | null, code: string, notes: string, operationId?: string) {
+  const item = await one<{ id: string }>(tx, `INSERT INTO delivery_exceptions (order_id, route_id, actor_id, code, notes, operation_id)
+    VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, [orderId, routeId, actor.id, code, notes, operationId ?? null])
   await appendEvent(tx, actor.id, orderId, 'exception_reported', { details: { exception_id: item.id, code } })
   return item
 }
@@ -105,12 +107,19 @@ async function addException(tx: Queryable, actor: Actor, orderId: string, routeI
 export function reportException(db: Database, actor: Actor, orderId: string, form: z.infer<typeof exceptionInput>, routeId?: string) {
   requireRole(actor, 'admin', 'driver')
   return withActor(db, actor, async tx => {
+    const prior = form.operation_id && await one<{ id: string; order_id: string; route_id: string | null; actor_id: string; code: string; notes: string }>(
+      tx, 'SELECT id,order_id,route_id,actor_id,code,notes FROM delivery_exceptions WHERE operation_id=$1', [form.operation_id])
+    if (prior) {
+      if (prior.order_id !== orderId || prior.route_id !== (routeId ?? null) || prior.actor_id !== actor.id ||
+          prior.code !== form.code || prior.notes !== form.notes) throw new ApiError(409, 'operation_conflict')
+      return { id: prior.id, already_done: true }
+    }
     if (actor.role === 'driver') {
       if (!routeId) throw new ApiError(400, 'choose_route')
       const order = await assignedOrder(tx, routeId, orderId)
       if (order.route.status === 'completed') throw new ApiError(409, 'route_locked')
     } else await visibleOrder(tx, orderId)
-    return addException(tx, actor, orderId, routeId ?? null, form.code, form.notes)
+    return addException(tx, actor, orderId, routeId ?? null, form.code, form.notes, form.operation_id)
   })
 }
 
@@ -193,3 +202,4 @@ export function correctOrderStatus(db: Database, actor: Actor, orderId: string, 
     if (route) await completeRouteIfReady(tx, route.id)
   })
 }
+import { createHash } from 'node:crypto'

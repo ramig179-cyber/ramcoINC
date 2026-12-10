@@ -12,12 +12,13 @@ const decision = { approved: z.boolean(), reason: note }
 
 export const warehouseOperation = z.object({
   ...operation, code: z.string().trim().min(1).max(100), mode: z.enum(warehouseModes),
-  location_id: id.nullable(), route_id: id.nullable(), reason: optionalNote,
+  location_id: id.nullable(), route_id: id.nullable(), warehouse_id: id.optional(), reason: optionalNote,
 })
 export type WarehouseOperation = z.input<typeof warehouseOperation>
 export const newLocation = z.object({
   code: z.string().trim().toUpperCase().regex(/^[A-Z0-9][A-Z0-9-]{0,23}$/),
   name: z.string().trim().min(1).max(80),
+  warehouse_id: id.optional(),
 })
 export const attemptInput = z.object({
   ...operation, outcome: z.enum(outcomes), reason_code: z.enum(exceptionCodes).nullable(), notes: optionalNote,
@@ -33,7 +34,7 @@ export const attemptInput = z.object({
     ctx.addIssue({ code: 'custom', path: ['proof_unavailable'], message: 'required' })
   }
 })
-export const exceptionInput = z.object({ code: z.enum(exceptionCodes), notes: note })
+export const exceptionInput = z.object({ code: z.enum(exceptionCodes), notes: note, operation_id: id.optional() })
 export const chargeInput = z.object({
   ...operation, kind: z.enum(chargeKinds), quantity: z.number().int().min(1).max(600), notes: note,
 })
@@ -46,11 +47,11 @@ export const returnInput = z.object({
 export const returnReview = z.object(decision)
 export const correctionInput = z.object({ status: z.enum(correctionStatuses), reason: note })
 
-export type Location = { id: string; code: string; name: string }
+export type Location = { id: string; code: string; name: string; warehouse_id?: string; warehouse?: string }
 export type InventoryPiece = {
   id: string; reference: string; status: PackageStatus; order_id: string; order_reference: string;
   organization: string; recipient: string; fulfillment_path: 'direct' | 'warehouse'; location: string | null;
-  location_id: string | null; route_id: string | null;
+  location_id: string | null; route_id: string | null; warehouse?: string | null;
 }
 export type Movement = {
   id: number; kind: string; from_status: PackageStatus; to_status: PackageStatus; from_location: string | null;
@@ -82,4 +83,5 @@ export type OrderOperations = { attempts: Attempt[]; exceptions: Exception[]; re
 export type TrackingStatus = {
   reference: string; status: OrderStatus; date: string | null; window: string; updated_at: string;
   events: { kind: OrderStatus; created_at: string }[];
+  eta_at?: string; eta_mode?: 'approximate' | 'road'; response?: string | null; can_respond?: boolean;
 }

@@ -8,9 +8,11 @@ import { attemptInput, chargeInput, chargeReview, correctionInput, exceptionInpu
   returnInput, returnReview, warehouseOperation } from '../shared/operations.ts'
 import { closeSession, invite, listAccounts, login, readSession, redeemInvitation, sessionAccount, sessionCookie, setAccountActive } from './auth.ts'
 import { registerCommercial } from './commercial-http.ts'
+import { registerAutomation } from './automation-http.ts'
+import { localRouting, type RoutingProvider } from './routing-provider.ts'
 import { one, rows, withActor } from './db.ts'
 import type { Database } from './db.ts'
-import { assignOrder, commitScan, createRoute, dispatchOptions, listRoutes, moveStop, previewScan, publishRoute, startRoute } from './dispatch.ts'
+import { assignOrder, commitScan, createRoute, dispatchOptions, listRoutes, moveStop, previewScan, publishRoute, reassignStop, startRoute } from './dispatch.ts'
 import { ApiError, requireRole } from './errors.ts'
 import { param, validate } from './http.ts'
 import type { Endpoint } from './http.ts'
@@ -29,12 +31,13 @@ const nameInput = z.object({ name: z.string().trim().min(1).max(100) })
 const tokenInput = z.string().regex(/^[\w-]{43}$/)
 const loginInput = z.object({ email: emailAddress, password: z.string().min(1).max(128) })
 
-export function createApp(db: Database, { demo = true, secure = false, dev = false, origin, webhookOrigins = [] }: {
+export function createApp(db: Database, { demo = true, secure = false, dev = false, origin, webhookOrigins = [], routing = localRouting }: {
   demo?: boolean
   secure?: boolean
   dev?: boolean
   origin?: string
   webhookOrigins?: string[]
+  routing?: RoutingProvider
 } = {}) {
   const app = express()
   app.disable('x-powered-by')
@@ -50,7 +53,7 @@ export function createApp(db: Database, { demo = true, secure = false, dev = fal
       res.status(403).json({ code: 'forbidden' })
       return
     }
-    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()')
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(self)')
     next()
   })
   const api = express.Router()
@@ -67,7 +70,10 @@ export function createApp(db: Database, { demo = true, secure = false, dev = fal
   const proofJson = express.json({ limit: '6200kb' })
   const receiptJson = express.json({ limit: '2800kb' })
   const importJson = express.json({ limit: '1024kb' })
+  const rawStore = express.raw({ type: 'application/json', limit: '256kb', inflate: false })
   api.use((req, res, next) => {
+    if (req.method === 'POST' && /^\/sandbox\/stores\/[^/]+\/[^/]+$/.test(req.path)) return rawStore(req, res, next)
+    if (req.method === 'POST' && /^\/integrations\/stores\/[^/]+\/simulate$/.test(req.path)) return importJson(req, res, next)
     if (req.path === '/imports/preview' && req.method === 'POST') return importJson(req, res, next)
     if (req.path === '/commercial/expenses' && req.method === 'POST') return receiptJson(req, res, next)
     if (/^\/routes\/[^/]+\/stops\/[^/]+\/attempt$/.test(req.path) && req.method === 'POST') return proofJson(req, res, next)
@@ -218,6 +224,8 @@ export function createApp(db: Database, { demo = true, secure = false, dev = fal
     assignOrder(db, actor, param(req), param(req, 'order'), true)))
   api.patch('/routes/:id/stops/:stop', authenticated(async (req, _res, actor) =>
     moveStop(db, actor, param(req), param(req, 'stop'), validate(z.enum(['up', 'down']), req.body?.direction))))
+  api.post('/routes/:id/stops/:stop/move', authenticated(async (req, _res, actor) =>
+    reassignStop(db, actor, param(req), param(req, 'stop'), validate(id, req.body?.route_id))))
   api.post('/routes/:id/publish', authenticated(async (req, _res, actor) =>
     publishRoute(db, actor, param(req), validate(note.optional(), req.body?.profit_override_reason))))
   api.post('/routes/:id/start', authenticated(async (req, _res, actor) => startRoute(db, actor, param(req))))
@@ -235,7 +243,7 @@ export function createApp(db: Database, { demo = true, secure = false, dev = fal
     submitCharge(db, actor, param(req), param(req, 'order'), validate(chargeInput, req.body))))
   api.get('/warehouse', authenticated(async (req, _res, actor) =>
     inventory(db, actor, validate(z.string().trim().max(120), req.query.q ?? ''),
-      validate(z.enum(['incoming', 'storage', 'all']), req.query.filter ?? 'all'))))
+      validate(z.enum(['incoming', 'storage', 'all']), req.query.filter ?? 'all'), validate(id.optional(), req.query.warehouse))))
   api.get('/warehouse/lookups', authenticated(async (_req, _res, actor) => warehouseLookups(db, actor)))
   api.post('/warehouse/locations', authenticated(async (req, _res, actor) =>
     addLocation(db, actor, validate(newLocation, req.body))))
@@ -320,6 +328,7 @@ export function createApp(db: Database, { demo = true, secure = false, dev = fal
   }))
   registerCommercial(api, db, authenticated)
   registerIntegrations(api, db, authenticated, { origins: webhookOrigins, demo, limit })
+  registerAutomation(api, db, authenticated, { routing, demo, origin, limit })
   api.use((_req, _res, next) => next(new ApiError(404, 'not_found')))
   api.use((error: unknown, _req: Request, res: Response, next: (err?: unknown) => void) => {
     if (res.headersSent) return next(error)

@@ -360,3 +360,17 @@ progress::-webkit-progress-value { background: var(--ink); }
   .ops-list > li > div:first-child { flex-basis: min(100%, 175px); }
   .operations-grid { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Operational planning */
+.planning-plot { position: relative; min-height: 210px; margin: 12px 0; overflow: hidden; border: 1px solid var(--line, #ddd); border-radius: 12px; background-color: #f9f9f9; background-image: linear-gradient(#ececec 1px, transparent 1px), linear-gradient(90deg, #ececec 1px, transparent 1px); background-size: 24px 24px; }
+.planning-plot .stop-number { position: absolute; transform: translate(-50%, -50%); background: #151515; color: white; border: 2px solid white; }
+.planning-warnings { margin: 0; padding-inline-start: 20px; }
+.planning-warnings li + li { margin-top: 4px; }
+.plain-fieldset { min-inline-size: 0; border: 1px solid var(--line, #ddd); border-radius: 10px; padding: 10px 12px; }
+.plain-fieldset legend { padding-inline: 4px; font-weight: 650; }
+.check-line { display: flex; gap: 9px; align-items: center; min-height: 38px; }
+.check-line input { width: 18px; height: 18px; flex: 0 0 18px; accent-color: #111; }
+.stack-panel summary { cursor: pointer; font-weight: 650; }
+.stack-panel summary svg, .form-section h2 > svg { vertical-align: middle; margin-inline-end: 4px; }
+.stack-panel details > .stack-panel, details.stack-panel > .detail-grid { margin-top: 12px; }
+.stack-panel code { overflow-wrap: anywhere; }

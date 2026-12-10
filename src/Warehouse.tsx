@@ -16,6 +16,7 @@ export function Warehouse({ admin, refresh, changed }: { admin: boolean; refresh
   const [mode, setMode] = useState<WarehouseMode>('receive')
   const [code, setCode] = useState('')
   const [locationId, setLocationId] = useState('')
+  const [site, setSite] = useState('')
   const [routeId, setRouteId] = useState('')
   const [reason, setReason] = useState('')
   const [piece, setPiece] = useState<InventoryPiece>()
@@ -24,16 +25,16 @@ export function Warehouse({ admin, refresh, changed }: { admin: boolean; refresh
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<unknown>()
   const [saved, setSaved] = useState<{ piece: InventoryPiece; already_done: boolean }>()
-  const { data, error: optionsError } = useData<{ locations: Location[]; routes: InventoryRoute[] }>('/warehouse/lookups', refresh, 12_000)
+  const { data, error: optionsError } = useData<{ locations: Location[]; routes: InventoryRoute[]; warehouses: { id: string; name: string }[] }>('/warehouse/lookups', refresh, 12_000)
   const { data: pieces, loading, error: listError } = useData<InventoryPiece[]>(
-    '/warehouse?filter=' + filter + '&q=' + encodeURIComponent(search), refresh, 12_000)
+    '/warehouse?filter=' + filter + '&q=' + encodeURIComponent(search) + (site ? '&warehouse=' + site : ''), refresh, 12_000)
   const { data: entries, error: historyError } = useData<Movement[]>(history ? '/warehouse/packages/' + history.id + '/movements' : null, refresh)
   const route = data?.routes.find(route => route.id === routeId)
   const locationTitle = (location: Location) => {
     const translated: Record<string, string> = {
       RECEIVING: t('Receiving', 'Réception'), RETURNS: t('Returns', 'Retours'), QUARANTINE: t('Quarantine', 'Quarantaine'),
     }
-    return location.code + ' · ' + (translated[location.code] ?? location.name)
+    return (location.warehouse ? location.warehouse + ' / ' : '') + location.code + ' · ' + (translated[location.code] ?? location.name)
   }
   const needsLocation = mode === 'putaway' || mode === 'transfer'
   const needsReason = mode === 'damage' || mode === 'missing'
@@ -56,7 +57,7 @@ export function Warehouse({ admin, refresh, changed }: { admin: boolean; refresh
     void run(async () => {
       const result = await api<{ piece: InventoryPiece; already_done: boolean }>('/warehouse/movements', 'POST', {
         mode, code, operation_id: operation, location_id: mode === 'load' ? null : locationId || null,
-        route_id: mode === 'load' ? routeId || null : null, reason,
+        route_id: mode === 'load' ? routeId || null : null, warehouse_id: site || undefined, reason,
       })
       setSaved(result); setPiece(undefined); setCode(''); setReason(''); changed()
     })
@@ -65,6 +66,9 @@ export function Warehouse({ admin, refresh, changed }: { admin: boolean; refresh
     <div className="page-title"><div><h1>{t('Warehouse', 'Entrepôt')}</h1>
       <p>{t('Receive, locate and verify packages before loading.', 'Recevez, localisez et vérifiez les colis avant le chargement.')}</p></div></div>
     <ErrorNote error={error || optionsError || listError}/>
+    <label className="field route-picker">{t('Warehouse site','Site d’entreposage')}<select value={site} onChange={e => { setSite(e.target.value); setLocationId('') }}>
+      <option value="">{t('All warehouses','Tous les entrepôts')}</option>{data?.warehouses.map(item =>
+        <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
     <div className="detail-grid operations-grid">
       <section className="panel form-section"><h2><ScanLine size={20}/>{t('Package operations', 'Opérations sur les colis')}</h2>
         <label className="field">{t('Operation', 'Opération')}<select aria-label={t('Operation', 'Opération')} value={mode} disabled={busy} onChange={e => {
@@ -105,7 +109,7 @@ export function Warehouse({ admin, refresh, changed }: { admin: boolean; refresh
         {!pieces && loading ? <Busy/> : !pieces?.length ? <Empty title={t('No matching packages', 'Aucun colis correspondant')}/> :
           <ul className="ops-list">{pieces.map(item => <li key={item.id}>
             <div><strong>{item.reference}</strong><span>{item.order_reference} · {item.organization} · {item.recipient}</span>
-              <span>{item.location ?? label(item.fulfillment_path)}</span><Badge status={item.status}/></div>
+              <span>{item.location ? [item.warehouse,item.location].filter(Boolean).join(' / ') : label(item.fulfillment_path)}</span><Badge status={item.status}/></div>
             <button className="button outline" onClick={() => setHistory(item)}><ClipboardList size={17}/>{t('History', 'Historique')}</button>
           </li>)}</ul>}
       </section>
@@ -122,10 +126,14 @@ export function Warehouse({ admin, refresh, changed }: { admin: boolean; refresh
       <form className="section-form" onSubmit={e => {
         e.preventDefault()
         const form = e.currentTarget
-        void run(async () => { await api('/warehouse/locations', 'POST', Object.fromEntries(new FormData(form))); form.reset(); changed() })
+        const values = Object.fromEntries(new FormData(form))
+        void run(async () => { await api('/warehouse/locations', 'POST', { ...values, warehouse_id: values.warehouse_id || undefined }); form.reset(); changed() })
       }}>
         <div className="fields two"><label className="field">{t('Location code', 'Code d’emplacement')}<input name="code" required placeholder="A-01-02" maxLength={24}/></label>
           <label className="field">{t('Location name', 'Nom de l’emplacement')}<input name="name" required maxLength={80}/></label></div>
+        <label className="field">{t('Storage warehouse','Entrepôt de stockage')}<select name="warehouse_id" defaultValue="">
+          <option value="">{t('Main warehouse','Entrepôt principal')}</option>{data?.warehouses.map(item =>
+            <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
         <button className="button outline" disabled={busy}><Plus size={17}/>{t('Save location', 'Enregistrer l’emplacement')}</button>
       </form>
     </details>}

@@ -81,7 +81,8 @@ async function compressPhoto(file: File) {
   } catch { throw new RequestError('invalid_proof') } finally { URL.revokeObjectURL(url) }
 }
 
-export function DriverStopActions({ stop, route, changed }: { stop: RouteStop; route: Route; changed: () => void }) {
+export function DriverStopActions({ stop, route, changed, enqueue, pending }: { stop: RouteStop; route: Route; changed: () => void;
+  enqueue: (path: string, kind: 'attempt' | 'exception', body: Record<string, unknown>) => Promise<void>; pending: boolean }) {
   const { t, label } = useLanguage()
   const [outcome, setOutcome] = useState<Outcome>('delivered')
   const [photos, setPhotos] = useState<string[]>([])
@@ -92,6 +93,7 @@ export function DriverStopActions({ stop, route, changed }: { stop: RouteStop; r
   const [message, setMessage] = useState('')
   const attemptId = useRef(crypto.randomUUID())
   const chargeId = useRef(crypto.randomUUID())
+  const exceptionId = useRef(crypto.randomUUID())
   const routePath = '/routes/' + route.id + '/stops/' + stop.order_id
   const terminal = ['delivered', 'partial', 'failed'].includes(stop.status)
   const canComplete = outcome === 'delivered' ? stop.delivered === stop.pieces : outcome === 'partial' ?
@@ -99,16 +101,31 @@ export function DriverStopActions({ stop, route, changed }: { stop: RouteStop; r
   async function run(action: () => Promise<unknown>, success: string) {
     if (busy) return
     setBusy(true); setError(undefined); setMessage('')
-    try { await action(); setMessage(success); changed() } catch (error) { setError(error) } finally { setBusy(false) }
+    try { await action(); if (success) setMessage(success); changed() } catch (error) { setError(error) } finally { setBusy(false) }
+  }
+  async function submit(kind: 'attempt' | 'exception', values: Record<string, unknown>) {
+    const path = routePath + '/' + kind
+    try {
+      await api(path, 'POST', values)
+      setMessage(kind === 'attempt' ? t('Delivery attempt saved.', 'Tentative de livraison enregistrée.') : t('Exception reported.', 'Exception signalée.'))
+    } catch (error) {
+      if (!(error instanceof RequestError) || error.code !== 'connection') throw error
+      await enqueue(path, kind, values)
+      setMessage(t('Saved on this device. Awaiting server verification.', 'Enregistré sur cet appareil. Vérification serveur en attente.'))
+    }
   }
   function complete(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const form = new FormData(event.currentTarget)
-    void run(() => api(routePath + '/attempt', 'POST', {
+    void run(async () => {
+      await submit('attempt', {
       operation_id: attemptId.current, outcome, photos, signature: outcome === 'failed' ? null : signature,
       reason_code: form.get('reason_code') || null, signer: form.get('signer') || '',
       proof_unavailable: form.get('proof_unavailable') || '', notes: form.get('notes') || '',
-    }), t('Delivery attempt saved.', 'Tentative de livraison enregistrée.'))
+      })
+      attemptId.current = crypto.randomUUID()
+      setPhotos([]); setSignature(null)
+    }, '')
   }
   return <section className="stop-actions">
     <StopLinks stop={stop} />
@@ -133,20 +150,25 @@ export function DriverStopActions({ stop, route, changed }: { stop: RouteStop; r
           <img className="proof-thumbnail" src={photo} alt={t('Delivery photo preview', 'Aperçu de la photo de livraison')}/>
           <button className="button outline" type="button" onClick={() => setPhotos(current => current.filter((_, i) => i !== index))}>{t('Remove photo', 'Retirer la photo')}</button>
         </div>)}</div>}
-        {outcome !== 'failed' && <><Signature changed={setSignature}/>
+        {outcome !== 'failed' && <><Signature key={attemptId.current} changed={setSignature}/>
           <label className="field">{t('Signer name', 'Nom du signataire')}<input name="signer" maxLength={100} required={Boolean(signature)}/></label></>}
         {outcome === 'delivered' && (!photos.length || !signature) && <label className="field">{t('Reason proof is unavailable', 'Motif de l’absence de preuve')}
           <input name="proof_unavailable" required maxLength={500}/></label>}
         <label className="field">{t('Delivery notes', 'Notes de livraison')}<textarea name="notes" maxLength={500}/></label>
-        <button className="button primary large-action" disabled={busy || reading || !canComplete || !navigator.onLine}><Check size={19}/>{t('Confirm delivery outcome', 'Confirmer le résultat de livraison')}</button>
+        {pending && <p role="status">{t('Delivery outcome is awaiting verification.', 'Le résultat de livraison attend la vérification.')}</p>}
+        <button className="button primary large-action" disabled={busy || reading || pending || (navigator.onLine && !canComplete)}>
+          <Check size={19}/>{navigator.onLine ? t('Confirm delivery outcome', 'Confirmer le résultat de livraison') :
+            t('Queue delivery outcome', 'Mettre le résultat de livraison en file')}</button>
       </form>
     </details>}
     {route.status !== 'completed' && <details className="action-details"><summary>{t('Report an exception', 'Signaler une exception')}</summary>
       <form className="section-form" onSubmit={e => {
         e.preventDefault()
         const form = e.currentTarget
-        void run(async () => { await api(routePath + '/exception', 'POST', Object.fromEntries(new FormData(form))); form.reset() },
-          t('Exception reported.', 'Exception signalée.'))
+        void run(async () => {
+          await submit('exception', { ...Object.fromEntries(new FormData(form)), operation_id: exceptionId.current })
+          exceptionId.current = crypto.randomUUID(); form.reset()
+        }, '')
       }}>
         <label className="field">{t('Reason code', 'Code de motif')}<select name="code" required>{exceptionCodes.map(code => <option value={code} key={code}>{label(code)}</option>)}</select></label>
         <label className="field">{t('Notes', 'Notes')}<textarea name="notes" minLength={3} maxLength={500} required/></label>
