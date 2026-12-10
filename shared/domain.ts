@@ -4,8 +4,8 @@ export { calculatePrice, defaultRates, demoAccounts, demoPassword, localDate, se
 
 export type Service = typeof services[number]
 export type Role = 'admin' | 'retailer' | 'driver' | 'warehouse'
-export type OrderStatus = 'accepted' | 'scheduled' | 'out_for_delivery' | 'delivered'
-export type PackageStatus = 'expected' | 'picked_up' | 'loaded' | 'delivered' | 'voided'
+export type OrderStatus = 'accepted' | 'scheduled' | 'out_for_delivery' | 'delivered' | 'partial' | 'failed'
+export type PackageStatus = 'expected' | 'picked_up' | 'received' | 'stored' | 'loaded' | 'delivered' | 'voided' | 'damaged' | 'missing' | 'returned'
 export type RouteStatus = 'draft' | 'published' | 'in_progress' | 'completed'
 export type ScanMode = 'pickup' | 'load' | 'deliver'
 export type Language = 'en' | 'fr'
@@ -36,6 +36,7 @@ export const orderInput = z.object({
   billable_pieces: z.number().int().min(1).max(30),
   instructions: text(500),
   handling: text(120),
+  fulfillment_path: z.enum(['direct', 'warehouse']).optional(),
 }).refine(value => value.phone || value.email, { path: ['phone'] })
 export type OrderInput = z.infer<typeof orderInput>
 export const newOrder = z.object({ organization_id: id.optional(), request_id: id, order: orderInput })
@@ -47,6 +48,7 @@ export type OrderEvent = {
   created_at: string
   details: Record<string, unknown>
   package_reference: string | null
+  actor: string | null
 }
 export type Order = OrderInput & {
   id: string
@@ -59,6 +61,7 @@ export type Order = OrderInput & {
   created_at: string
   updated_at: string
   route_status: RouteStatus | null
+  fulfillment_path: 'direct' | 'warehouse'
 }
 export type OrderDetail = Order & { packages: Package[]; events: OrderEvent[] }
 export type RouteStop = {
@@ -77,6 +80,8 @@ export type RouteStop = {
   delivered: number
   window: string
   instructions: string
+  phone: string
+  email: string
 }
 export type Route = {
   id: string
@@ -87,12 +92,13 @@ export type Route = {
   driver: string
   vehicle: string
   status: RouteStatus
+  requires_completion: boolean
   stops: RouteStop[]
 }
 export type DispatchOptions = { drivers: { id: string; name: string }[]; vehicles: { id: string; name: string }[] }
 export type ScanPreview = Pick<Package, 'id' | 'reference' | 'status'> & { order_reference: string; city: string; order_id: string }
 export type ScanResult = ScanPreview & { already_done: boolean }
-export const scanInput = z.object({ code: required(100), mode: z.enum(['pickup', 'load', 'deliver']), operation_id: id })
+export const scanInput = z.object({ code: required(100), mode: z.enum(['pickup', 'load', 'deliver']), operation_id: id, queue_actor: id.optional() })
 export const routeInput = z.object({ name: required(80), service_date: date, vehicle_id: id, driver_id: id })
 
 const cents = z.number().int().min(0).max(1_000_000)

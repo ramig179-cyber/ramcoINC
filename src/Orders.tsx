@@ -4,6 +4,7 @@ import { ArrowDownRight, ArrowLeft, ArrowRight, Box, CalendarDays, ChevronDown, 
 import { calculatePrice, services, snapshotRate } from '../shared/config.ts'
 import type { Account, Order, OrderDetail, OrderInput, OrderStatus, Organization, Rate } from '../shared/domain.ts'
 import { api, displayDate, money, RequestError, useData } from './client.ts'
+import { DeliveryOperations } from './Operations.tsx'
 import { Badge, Busy, Empty, ErrorNote, Success, useLanguage } from './ui.tsx'
 
 type OrderActions = {
@@ -15,7 +16,7 @@ type OrderActions = {
   seeAll: () => void
   dispatch: () => void
 }
-const orderStatuses: OrderStatus[] = ['accepted', 'scheduled', 'out_for_delivery', 'delivered']
+const orderStatuses: OrderStatus[] = ['accepted', 'scheduled', 'out_for_delivery', 'delivered', 'partial', 'failed']
 
 export function Orders({ account, list, refresh, openOrder, create, seeAll, dispatch }: OrderActions) {
   const { t, lang, label } = useLanguage()
@@ -85,6 +86,7 @@ export function Orders({ account, list, refresh, openOrder, create, seeAll, disp
 const blankOrder: OrderInput = {
   recipient: '', phone: '', email: '', street: '', unit: '', city: '', postal_code: '', pickup: '', delivery_date: null, window: '',
   service: 'doorstep', description: '', billable_pieces: 1, external_reference: '', instructions: '', handling: '',
+  fulfillment_path: 'direct',
 }
 
 export function OrderForm({ account, order, back, saved }: { account: Account; order?: OrderDetail; back: () => void; saved: (id: string, created: boolean) => void }) {
@@ -102,7 +104,7 @@ export function OrderForm({ account, order, back, saved }: { account: Account; o
   const shownPrice = order && order.service === form.service ? (order.billable_pieces === form.billable_pieces ? order.price_cents : null) : estimated
   const fields = error instanceof RequestError ? error.fields.map(field => field.replace(/^order\./, '')) : []
   const update = <K extends keyof OrderInput>(key: K, value: OrderInput[K]) => setForm(previous => ({ ...previous, [key]: value }))
-  const field = (key: Exclude<keyof OrderInput, 'billable_pieces' | 'service'>, name: string, required = false, type = 'text', maxLength = 180) =>
+  const field = (key: Exclude<keyof OrderInput, 'billable_pieces' | 'service' | 'fulfillment_path'>, name: string, required = false, type = 'text', maxLength = 180) =>
     <label className="field">{name}<input value={form[key] ?? ''} required={required} type={type} maxLength={maxLength}
       aria-invalid={fields.includes(key)} onChange={e => update(key, key === 'delivery_date' ? e.target.value || null : e.target.value)} /></label>
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -141,6 +143,11 @@ export function OrderForm({ account, order, back, saved }: { account: Account; o
               onChange={e => update('service', e.target.value as OrderInput['service'])}>{services.map(service => <option key={service} value={service}>{label(service)}</option>)}</select></label>
           </div>
           {field('pickup', t('Pickup location', 'Lieu de ramassage'), true, 'text', 120)}
+          <label className="field">{t('Delivery path', 'Parcours de livraison')}<select aria-label={t('Delivery path', 'Parcours de livraison')}
+            value={form.fulfillment_path ?? 'direct'} onChange={e => update('fulfillment_path', e.target.value as OrderInput['fulfillment_path'])}>
+            <option value="direct">{t('Direct to customer', 'Directement au client')}</option>
+            <option value="warehouse">{t('Via warehouse', 'Via l’entrepôt')}</option>
+          </select></label>
         </section>
         <details className="panel form-section optional"><summary>{t('Optional details', 'Détails facultatifs')} <ChevronDown size={18} /></summary>
           <div className="fields two">{field('external_reference', t('Retailer reference', 'Référence du détaillant'), false, 'text', 80)}
@@ -161,8 +168,9 @@ export function OrderForm({ account, order, back, saved }: { account: Account; o
   </>
 }
 
-export function OrderView({ id, account, refresh, justCreated, back, edit }: {
-  id: string; account: Account; refresh: number; justCreated: boolean; back: () => void; edit: (detail: OrderDetail) => void
+export function OrderView({ id, account, refresh, justCreated, back, edit, changed, open }: {
+  id: string; account: Account; refresh: number; justCreated: boolean; back: () => void; edit: (detail: OrderDetail) => void;
+  changed: () => void; open: (id: string) => void;
 }) {
   const { t, lang, label } = useLanguage()
   const { data: order, loading, error } = useData<OrderDetail>('/orders/' + id, refresh, 10_000)
@@ -184,6 +192,7 @@ export function OrderView({ id, account, refresh, justCreated, back, edit }: {
           <div className="definition"><span>{t('Address', 'Adresse')}</span><strong>{order.street}{order.unit && ', ' + order.unit}<br/>{order.city}, QC {order.postal_code}</strong></div>
           <div className="definition"><span>{t('Contact', 'Coordonnées')}</span><strong>{[order.phone, order.email].filter(Boolean).join(' · ')}</strong></div>
           <div className="definition"><span>{t('Pickup', 'Ramassage')}</span><strong>{order.pickup}</strong></div>
+          <div className="definition"><span>{t('Delivery path', 'Parcours de livraison')}</span><strong>{label(order.fulfillment_path)}</strong></div>
           <div className="definition"><span>{t('Service', 'Service')}</span><strong>{label(order.service)}</strong></div>
           <div className="definition"><span>{t('Requested date', 'Date demandée')}</span><strong>{order.delivery_date ? displayDate(order.delivery_date, lang) : '—'} {order.window}</strong></div>
           <div className="definition total"><span>{t('Estimate before taxes', 'Estimation avant taxes')}</span><strong>{money(order.price_cents, lang)}</strong></div>
@@ -194,8 +203,11 @@ export function OrderView({ id, account, refresh, justCreated, back, edit }: {
           <a className="text-button" href={pdf + '&paper=letter'} target="_blank" rel="noopener">{t('Print on letter paper', 'Imprimer sur papier lettre')} <ArrowRight size={15} /></a>
         </section>
       </div>
+      <DeliveryOperations order={order} admin={account.role === 'admin'} refresh={refresh} changed={changed} open={open}/>
       <section className="panel form-section timeline-panel"><h2><Clock3 size={19} />{t('Delivery history', 'Historique de livraison')}</h2>
-        <ol className="timeline">{order.events.map(event => <li key={event.number}><div><strong>{label(event.kind)}</strong>{event.package_reference && <span> · {event.package_reference}</span>}</div><time>{displayDate(event.created_at, lang, true)}</time></li>)}</ol>
+        <ol className="timeline">{order.events.map(event => <li key={event.number}><div><strong>{label(event.kind)}</strong>
+          {event.package_reference && <span> · {event.package_reference}</span>}{event.actor && <span> · {event.actor}</span>}
+          {typeof event.details.reason === 'string' && event.details.reason && <p>{event.details.reason}</p>}</div><time>{displayDate(event.created_at, lang, true)}</time></li>)}</ol>
       </section>
     </>}
   </>

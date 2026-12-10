@@ -136,6 +136,11 @@ test('manual dispatch, driver access, wrong pieces, missing load and idempotent 
   for (const piece of [...order.packages, ...more.packages]) {
     await request(path + '/scan', 200, { ...driverWrite, body: { code: piece.reference, mode: 'deliver', operation_id: randomUUID() } })
   }
+  assert.equal((await json<OrderDetail>('/orders/' + order.id, 200, { cookie: retailer.cookie })).status, 'out_for_delivery')
+  for (const delivery of [order, more]) await request(path + '/stops/' + delivery.id + '/attempt', 200, {
+    ...driverWrite, body: { operation_id: randomUUID(), outcome: 'delivered', reason_code: null,
+      photo: null, signature: null, proof_unavailable: 'Fictional automated test' },
+  })
   const latest = await json<OrderDetail>('/orders/' + order.id, 200, { cookie: retailer.cookie })
   assert.equal(latest.status, 'delivered')
   assert.equal(latest.events.filter(event => event.kind === 'scan_load').length, 3)

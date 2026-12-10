@@ -9,9 +9,11 @@ import express from 'express'
 import { chromium } from 'playwright-core'
 import QRCode from 'qrcode'
 import type { OrderDetail } from '../shared/domain.ts'
+import { importColumns } from '../shared/import-format.ts'
 import { createApp } from '../server/app.ts'
 import { seedAccounts } from '../server/auth.ts'
 import { openDatabase } from '../server/db.ts'
+import { importWorkbook } from '../server/import-template.ts'
 
 async function cameraFile(path: string, code: string) {
   const size = 480
@@ -29,11 +31,12 @@ async function cameraFile(path: string, code: string) {
   await writeFile(path, Buffer.concat([Buffer.from('YUV4MPEG2 W480 H480 F12:1 Ip A1:1 C420jpeg\n'), ...Array(12).fill(frame)]))
 }
 
-test('desktop order, labels, dispatch and mobile camera workflow', { timeout: 120_000 }, async () => {
+test('desktop orders, warehouse, dispatch, mobile camera and offline delivery confirmation', { timeout: 120_000 }, async () => {
   const db = await openDatabase()
   const temp = await mkdtemp(join(tmpdir(), 'delivery-os-camera-'))
   const app = createApp(db)
   app.use(express.static(resolve('dist')))
+  app.get('/track', (_req, res) => res.sendFile(resolve('dist/index.html')))
   const server = createServer(app)
   await seedAccounts(db, true)
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done))
@@ -45,6 +48,7 @@ test('desktop order, labels, dispatch and mobile camera workflow', { timeout: 12
   try {
     const desktop = await launch()
     let order: OrderDetail
+    let tracking: string
     try {
       const page = await desktop.newPage({ viewport: { width: 1450, height: 960 } })
       page.on('pageerror', error => failures.push(error.message))
@@ -58,6 +62,7 @@ test('desktop order, labels, dispatch and mobile camera workflow', { timeout: 12
       await page.getByLabel('Postal code').fill('H2T 2S8')
       await page.getByLabel('Item description').fill('Table and chairs')
       await page.getByLabel('Number of physical pieces').fill('3')
+      await page.getByLabel('Delivery path').selectOption('warehouse')
       const created = page.waitForResponse(response => response.url().endsWith('/api/orders') && response.request().method() === 'POST')
       await page.getByRole('button', { name: 'Create & print labels' }).click()
       order = await (await created).json() as OrderDetail
@@ -71,6 +76,26 @@ test('desktop order, labels, dispatch and mobile camera workflow', { timeout: 12
       await page.getByLabel('Unit', { exact: true }).fill('303')
       await page.getByRole('button', { name: 'Save changes' }).click()
       await page.getByText('101 rue Exemple, 303').waitFor()
+      await page.getByRole('button', { name: 'Get tracking link' }).click()
+      tracking = await page.getByLabel('Private tracking link').inputValue()
+      const customer = await desktop.newPage()
+      await customer.goto(tracking)
+      await customer.getByRole('heading', { name: 'Track your delivery' }).waitFor()
+      await customer.getByText(order.reference, { exact: true }).waitFor()
+      assert.equal(await customer.getByText('Ari Démo').count(), 0)
+      await customer.close()
+      await page.getByRole('button', { name: 'Import', exact: true }).click()
+      const testRow = ['WEB-XLSX-01', 'Léo Démo', '514-555-0128', '', '202 rue Exemple', '', 'Montréal',
+        'H2T 2S8', 'Demo showroom', 'doorstep', 'Bookcase', '1']
+      await page.getByLabel('Excel or CSV file').setInputFiles({
+        name: 'fictional-orders.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        buffer: Buffer.from(importWorkbook([importColumns, testRow])),
+      })
+      await page.getByRole('button', { name: 'Validate and preview' }).click()
+      await page.getByRole('heading', { name: 'Import preview' }).waitFor()
+      await page.getByRole('button', { name: 'Confirm import' }).click()
+      await page.getByRole('status').filter({ hasText: '1 orders created' }).waitFor()
       await page.getByRole('button', { name: 'Sign out', exact: true }).click()
       await page.getByRole('button', { name: /Atelier Relais/ }).click()
       await page.getByRole('heading', { name: 'Delivery overview' }).waitFor()
@@ -91,6 +116,15 @@ test('desktop order, labels, dispatch and mobile camera workflow', { timeout: 12
       await page.getByRole('button', { name: 'Add stop' }).click()
       await page.getByRole('button', { name: 'Publish route' }).click()
       await page.getByText('Published', { exact: true }).waitFor()
+      await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+      await page.getByRole('button', { name: /Warehouse Charlie/ }).click()
+      await page.getByRole('heading', { name: 'Warehouse' }).waitFor()
+      for (const piece of order.packages) {
+        await page.getByLabel('Package ID', { exact: true }).fill(piece.reference)
+        await page.getByRole('button', { name: 'Find package' }).click()
+        await page.getByRole('button', { name: 'Confirm · Receive' }).click()
+        await page.getByRole('status').filter({ hasText: piece.reference + ' · Received' }).waitFor()
+      }
     } finally {
       await desktop.close()
     }
@@ -116,12 +150,18 @@ test('desktop order, labels, dispatch and mobile camera workflow', { timeout: 12
       await page.getByRole('button', { name: 'Open camera' }).click()
       await page.getByRole('button', { name: 'Confirm · Load' }).click()
       await page.getByRole('status').filter({ hasText: order.packages[0].reference + ' · Loaded' }).waitFor()
-      for (const piece of order.packages.slice(1)) {
-        await page.getByLabel('Manual package ID').fill(piece.reference)
-        await page.getByRole('button', { name: 'Find package' }).click()
-        await page.getByRole('button', { name: 'Confirm · Load' }).click()
-        await page.getByRole('status').filter({ hasText: piece.reference + ' · Loaded' }).waitFor()
-      }
+      const offlinePiece = order.packages[1]
+      await page.context().setOffline(true)
+      await page.getByLabel('Manual package ID').fill(offlinePiece.reference)
+      await page.getByRole('button', { name: 'Find package' }).click()
+      await page.getByRole('button', { name: 'Queue scan' }).click()
+      await page.getByText('1 scans pending server verification').waitFor()
+      await page.context().setOffline(false)
+      await page.getByRole('region', { name: 'Scan synchronization' }).waitFor({ state: 'hidden' })
+      await page.getByLabel('Manual package ID').fill(order.packages[2].reference)
+      await page.getByRole('button', { name: 'Find package' }).click()
+      await page.getByRole('button', { name: 'Confirm · Load' }).click()
+      await page.getByRole('status').filter({ hasText: order.packages[2].reference + ' · Loaded' }).waitFor()
       await page.getByRole('button', { name: 'My routes' }).click()
       await page.getByRole('button', { name: 'Start route' }).click()
       await page.getByText('In progress', { exact: true }).waitFor()
@@ -131,9 +171,35 @@ test('desktop order, labels, dispatch and mobile camera workflow', { timeout: 12
         await page.getByLabel('Manual package ID').fill(piece.reference)
         await page.getByRole('button', { name: 'Find package' }).click()
         await page.getByRole('button', { name: 'Confirm · Deliver' }).click()
-        await page.getByRole('status').filter({ hasText: piece.reference + ' · Delivered' }).waitFor()
+        await page.getByRole('status').filter({ hasText: piece.reference + ' · Verified for delivery' }).waitFor()
       }
+      await page.getByRole('button', { name: 'My routes' }).click()
+      await page.getByRole('button', { name: 'Stop actions' }).click()
+      await page.getByText('Complete stop or report failed delivery', { exact: true }).click()
+      await page.getByLabel('Delivery picture').setInputFiles({
+        name: 'fictional-picture.png', mimeType: 'image/png', buffer: await QRCode.toBuffer('Fictional proof test'),
+      })
+      await page.getByRole('img', { name: 'Delivery photo preview' }).waitFor()
+      const sign = page.getByLabel('Draw customer signature here')
+      await sign.scrollIntoViewIfNeeded()
+      const area = await sign.boundingBox()
+      assert.ok(area)
+      await page.mouse.move(area.x + 15, area.y + 30)
+      await page.mouse.down()
+      await page.mouse.move(area.x + 105, area.y + 48, { steps: 8 })
+      await page.mouse.up()
+      await page.getByLabel('Signer name').fill('Ari Démo')
+      await page.getByRole('button', { name: 'Confirm delivery outcome' }).click()
       await page.getByText('Completed', { exact: true }).waitFor()
+      await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+      await page.getByRole('button', { name: /Maison Nordique/ }).click()
+      await page.getByRole('button', { name: order.reference, exact: true }).click()
+      await page.getByRole('img', { name: 'Delivery picture' }).waitFor()
+      await page.getByRole('img', { name: 'Customer signature' }).waitFor()
+      const trackingPage = await mobile.newPage()
+      await trackingPage.goto(tracking)
+      await trackingPage.getByText('Delivered', { exact: true }).first().waitFor()
+      await trackingPage.close()
     } finally {
       await mobile.close()
     }

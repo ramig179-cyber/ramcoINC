@@ -38,6 +38,10 @@ if (vite) {
   await readFile(resolve(dist, 'index.html'))
   app.use(express.static(dist, { index: false, maxAge: 0 }))
   app.get(['/', '/invite'], (_req, res) => { res.sendFile(resolve(dist, 'index.html')) })
+  app.get('/track', (_req, res) => {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow')
+    res.sendFile(resolve(dist, 'index.html'))
+  })
 }
 server.listen(port, host, () => console.info('Delivery OS · ' + (origin ?? `${secure ? 'https' : 'http'}://${host}:${port}`)))
 const shutdown = () => {

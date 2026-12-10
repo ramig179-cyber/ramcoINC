@@ -1,13 +1,20 @@
 import { useEffect, useState } from 'react'
 import type { Language } from '../shared/domain.ts'
 
+let activeAccount: string | null = null
+export function bindRequestAccount(id: string | null) {
+  activeAccount = id
+}
+
 export class RequestError extends Error {
   code: string
   fields: string[]
-  constructor(code: string, fields: string[] = []) {
+  status: number
+  constructor(code: string, fields: string[] = [], status = 0) {
     super(code)
     this.code = code
     this.fields = fields
+    this.status = status
   }
 }
 
@@ -16,13 +23,18 @@ export async function api<T>(path: string, method = 'GET', data?: unknown): Prom
   try {
     response = await fetch('/api' + path, {
       method, credentials: 'same-origin',
-      ...(method === 'GET' ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data ?? {}) }),
+      signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(path.endsWith('/attempt') ? 45_000 : 15_000) : undefined,
+      headers: {
+        ...(activeAccount ? { 'X-Delivery-Account': activeAccount } : {}),
+        ...(method === 'GET' ? {} : { 'Content-Type': 'application/json' }),
+      },
+      ...(method === 'GET' ? {} : { body: JSON.stringify(data ?? {}) }),
     })
   } catch {
     throw new RequestError('connection')
   }
   const result = await response.json().catch(() => ({}))
-  if (!response.ok) throw new RequestError(result.code ?? 'server_error', result.fields)
+  if (!response.ok) throw new RequestError(result.code ?? 'server_error', result.fields, response.status)
   return result as T
 }
 
@@ -49,7 +61,10 @@ export function useData<T>(path: string | null, refresh = 0, pollMs = 0) {
         const result = await api<T>(endpoint)
         if (active) { setResponse({ path: endpoint, data: result }); setError(undefined) }
       } catch (error) {
-        if (active) setError(error)
+        if (active) {
+          if (error instanceof RequestError && [401, 403].includes(error.status)) setResponse(undefined)
+          setError(error)
+        }
       } finally {
         inFlight = false
         if (active) setLoading(false)

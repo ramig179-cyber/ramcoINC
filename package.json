@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "dev": "node --watch --env-file-if-exists=.env server/index.ts --dev",
     "start": "node --env-file-if-exists=.env server/index.ts",
@@ -16,6 +18,7 @@
   "dependencies": {
     "@electric-sql/pglite": "^0.5.2",
     "express": "^5.2.1",
+    "fflate": "0.8.3",
     "helmet": "^8.1.0",
     "jsqr": "^1.4.0",
     "lucide-react": "^0.562.0",
@@ -23,6 +26,7 @@
     "qrcode": "^1.5.4",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
+    "read-excel-file": "9.3.25",
     "zod": "^4.3.6"
   },
   "devDependencies": {

@@ -1,15 +1,20 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import { ArrowRight, Box, ClipboardList, Globe2, LayoutDashboard, LogOut, MapPin, PackageCheck, Plus, ScanLine, ShieldCheck, Tag, Truck, WifiOff } from 'lucide-react'
+import { AlertCircle, ArrowRight, Box, ClipboardList, Ellipsis, FileSpreadsheet, Globe2, LayoutDashboard, LogOut, MapPin, PackageCheck, Plus,
+  RotateCcw, ScanLine, Search, ShieldCheck, Tag, Truck, WifiOff } from 'lucide-react'
 import { demoAccounts, demoPassword } from '../shared/config.ts'
 import type { Account, Language, OrderDetail, Role } from '../shared/domain.ts'
-import { api, RequestError, useData } from './client.ts'
+import { api, bindRequestAccount, RequestError, useData } from './client.ts'
 import { Dispatch, Driver } from './Dispatch.tsx'
 import { OrderForm, Orders, OrderView } from './Orders.tsx'
+import { Imports } from './ImportOrders.tsx'
+import { Exceptions, GlobalSearch, Returns, Tracking } from './Operations.tsx'
 import { Access, Pricing } from './Settings.tsx'
 import { Brand, Busy, ErrorNote, LanguageContext, Success, useLanguage } from './ui.tsx'
+import { Warehouse } from './Warehouse.tsx'
 
-type Page = 'overview' | 'orders' | 'new' | 'detail' | 'edit' | 'dispatch' | 'pricing' | 'access' | 'driver' | 'scan' | 'warehouse'
+type Page = 'overview' | 'orders' | 'new' | 'detail' | 'edit' | 'dispatch' | 'pricing' | 'access' | 'driver' | 'scan' | 'warehouse' |
+  'returns' | 'exceptions' | 'search' | 'imports'
 
 const home: Record<Role, Page> = { admin: 'overview', retailer: 'overview', driver: 'driver', warehouse: 'warehouse' }
 
@@ -86,23 +91,32 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
   const [refresh, setRefresh] = useState(0)
   const [error, setError] = useState<unknown>()
   const [online, setOnline] = useState(navigator.onLine)
+  const [moreOpen, setMoreOpen] = useState(false)
   const navigation = account.role === 'admin' ? [
     { page: 'overview', name: t('Overview', 'Aperçu'), icon: LayoutDashboard },
     { page: 'orders', name: t('Deliveries', 'Livraisons'), icon: ClipboardList },
     { page: 'dispatch', name: t('Dispatch', 'Répartition'), icon: Truck },
-    { page: 'pricing', name: t('Pricing', 'Tarifs'), icon: Tag },
-    { page: 'access', name: t('Access', 'Accès'), icon: ShieldCheck },
+    { page: 'warehouse', name: t('Warehouse', 'Entrepôt'), icon: Box },
+    { page: 'returns', name: t('Returns', 'Retours'), icon: RotateCcw, secondary: true },
+    { page: 'exceptions', name: t('Exceptions', 'Exceptions'), icon: AlertCircle, secondary: true },
+    { page: 'search', name: t('Search', 'Recherche'), icon: Search, secondary: true },
+    { page: 'imports', name: t('Import', 'Importer'), icon: FileSpreadsheet, secondary: true },
+    { page: 'pricing', name: t('Pricing', 'Tarifs'), icon: Tag, secondary: true },
+    { page: 'access', name: t('Access', 'Accès'), icon: ShieldCheck, secondary: true },
   ] as const : account.role === 'retailer' ? [
     { page: 'overview', name: t('Overview', 'Aperçu'), icon: LayoutDashboard },
     { page: 'orders', name: t('Deliveries', 'Livraisons'), icon: ClipboardList },
     { page: 'new', name: t('New delivery', 'Nouvelle livraison'), icon: Plus },
+    { page: 'imports', name: t('Import', 'Importer'), icon: FileSpreadsheet },
+    { page: 'returns', name: t('Returns', 'Retours'), icon: RotateCcw },
   ] as const : account.role === 'driver' ? [
     { page: 'driver', name: t('My routes', 'Mes tournées'), icon: Truck },
     { page: 'scan', name: t('Scan', 'Scanner'), icon: ScanLine },
-  ] as const : [{ page: 'warehouse', name: t('Warehouse', 'Entrepôt'), icon: Box }] as const
+  ] as const : [{ page: 'warehouse', name: t('Warehouse', 'Entrepôt'), icon: Box },
+    { page: 'returns', name: t('Returns', 'Retours'), icon: RotateCcw }] as const
   const change = () => setRefresh(value => value + 1)
   const navigate = (destination: Page) => {
-    setJustCreated(false); setPage(destination)
+    setJustCreated(false); setPage(destination); setMoreOpen(false)
     window.scrollTo(0, 0)
   }
   const getOrder = (id: string) => { setOrderId(id); navigate('detail') }
@@ -111,6 +125,13 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
     window.addEventListener('online', update); window.addEventListener('offline', update)
     return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update) }
   }, [])
+  useEffect(() => {
+    if (account.role !== 'retailer' && account.role !== 'admin' || !('EventSource' in window)) return
+    const events = new EventSource('/api/orders/events?account=' + account.id)
+    const update = () => setRefresh(value => value + 1)
+    events.addEventListener('orders', update)
+    return () => { events.close() }
+  }, [account.id, account.role])
   async function logout() {
     try { await api('/logout', 'POST'); signedOut() } catch (error) { setError(error) }
   }
@@ -126,22 +147,31 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
         back={() => navigate(page === 'edit' ? 'detail' : 'orders')} saved={(id, created) => { getOrder(id); setJustCreated(created); change() }} />
       break
     case 'detail':
-      content = <OrderView key={orderId} id={orderId} account={account} refresh={refresh} justCreated={justCreated}
+      content = <OrderView key={orderId} id={orderId} account={account} refresh={refresh} justCreated={justCreated} changed={change} open={getOrder}
         back={() => navigate('orders')} edit={order => { setEditing(order); navigate('edit') }} />
       break
     case 'dispatch': content = <Dispatch refresh={refresh} change={change} openOrder={getOrder} />; break
     case 'pricing': content = <Pricing />; break
     case 'access': content = <Access account={account} />; break
-    case 'driver': case 'scan': content = <Driver scan={page === 'scan'} refresh={refresh} change={change} goScan={() => navigate('scan')} />; break
-    case 'warehouse': content = <div className="page-title"><div><h1>{t('Warehouse', 'Entrepôt')}</h1><p>{t('Warehouse receiving and inventory are scheduled for Milestone 2.', 'La réception et l’inventaire sont prévus au jalon 2.')}</p></div></div>; break
+    case 'driver': case 'scan': content = <Driver accountId={account.id} scan={page === 'scan'} refresh={refresh} change={change} goScan={() => navigate('scan')} />; break
+    case 'warehouse': content = <Warehouse admin={account.role === 'admin'} refresh={refresh} changed={change}/>; break
+    case 'returns': content = <Returns admin={account.role === 'admin'} refresh={refresh} changed={change} open={account.role === 'warehouse' ? undefined : getOrder}/>; break
+    case 'exceptions': content = <Exceptions refresh={refresh} changed={change} open={getOrder}/>; break
+    case 'search': content = <GlobalSearch open={getOrder}/>; break
+    case 'imports': content = <Imports admin={account.role === 'admin'} refresh={refresh} changed={change} open={getOrder}/>; break
   }
   return <div className="workspace">
     <a className="skip" href="#main">{t('Skip to content', 'Aller au contenu')}</a>
     <aside className="sidebar"><button className="brand-button" onClick={() => navigate(home[account.role])}><Brand /></button>
       <div className="workspace-label"><span className="workspace-icon"><Box size={17} /></span><div><strong>{account.organization ?? t('Delivery workspace', 'Espace livraison')}</strong><span>{label(account.role)}</span></div></div>
       <nav aria-label={t('Workspace navigation', 'Navigation de l’espace')}>{navigation.map(item =>
-        <button className={item.page === selection ? 'nav-active' : ''} aria-current={item.page === selection ? 'page' : undefined} key={item.page}
-          onClick={() => navigate(item.page)}><item.icon size={19} /> <span>{item.name}</span></button>)}</nav>
+        <button className={[item.page === selection && 'nav-active', 'secondary' in item && 'nav-secondary'].filter(Boolean).join(' ')}
+          aria-current={item.page === selection ? 'page' : undefined} key={item.page}
+          onClick={() => navigate(item.page)}><item.icon size={19} /> <span>{item.name}</span></button>)}
+        {account.role === 'admin' && <><button className="nav-more" aria-expanded={moreOpen} onClick={() => setMoreOpen(!moreOpen)}><Ellipsis size={19}/>{t('More', 'Plus')}</button>
+          {moreOpen && <div className="nav-more-panel">{navigation.filter(item => 'secondary' in item).map(item =>
+            <button key={item.page} onClick={() => navigate(item.page)}><item.icon size={18}/>{item.name}</button>)}</div>}</>}
+      </nav>
       <div className="sidebar-bottom">
         <div className="sidebar-profile"><div className="avatar">{account.name.split(' ').slice(0, 2).map(part => part[0]).join('')}</div><div><strong>{account.name}</strong><span>{label(account.role)}</span></div></div>
         <button className="text-button sign-out" onClick={() => void logout()}><LogOut size={17} />{t('Sign out', 'Se déconnecter')}</button>
@@ -153,7 +183,9 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
           <button className="icon-button mobile-logout" onClick={() => void logout()} aria-label={t('Sign out', 'Se déconnecter')}><LogOut size={18} /></button></div>
       </header>
       <main className="content" id="main">
-        {!online && <div className="notice error" role="status"><WifiOff size={17} />{t('Offline. Reconnect before saving or scanning.', 'Hors ligne. Reconnectez-vous avant d’enregistrer ou de scanner.')}</div>}
+        {!online && <div className="notice error" role="status"><WifiOff size={17} />{account.role === 'driver' ?
+          t('Offline. Queue scans and reconnect to verify them.', 'Hors ligne. Mettez les scans en file et reconnectez-vous pour les vérifier.') :
+          t('Offline. Reconnect before saving.', 'Hors ligne. Reconnectez-vous avant d’enregistrer.')}</div>}
         <ErrorNote error={error} />{content}
       </main>
     </div>
@@ -161,23 +193,27 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
 }
 
 export function App() {
+  const tracking = location.pathname === '/track'
   const [lang, setLang] = useState<Language>(() => localStorage.getItem('delivery-lang') === 'fr' ? 'fr' : 'en')
   const [session, setSession] = useState<Account | null | undefined>(undefined)
   const [error, setError] = useState<unknown>()
-  const { data: config } = useData<{ demo: boolean }>('/config')
+  const { data: config } = useData<{ demo: boolean }>(tracking ? null : '/config')
+  const signedIn = (account: Account) => { bindRequestAccount(account.id); setError(undefined); setSession(account) }
   useEffect(() => {
+    if (tracking) return
     let active = true
-    api<Account>('/session').then(account => { if (active) setSession(account) }).catch(error => {
+    api<Account>('/session').then(account => { if (active) signedIn(account) }).catch(error => {
       if (!active) return
       if (!(error instanceof RequestError && error.code === 'sign_in_required')) setError(error)
       setSession(null)
     })
     return () => { active = false }
-  }, [])
+  }, [tracking])
   useEffect(() => { document.documentElement.lang = lang; localStorage.setItem('delivery-lang', lang) }, [lang])
   const toggle = () => setLang(lang === 'en' ? 'fr' : 'en')
   return <LanguageContext.Provider value={lang}>
-    {session === undefined ? <Busy /> : session ? <Workspace key={session.id} account={session} demo={Boolean(config?.demo)} toggle={toggle} signedOut={() => setSession(null)} /> :
-      <><ErrorNote error={error} /><Login demo={Boolean(config?.demo)} signedIn={account => { setError(undefined); setSession(account) }} toggle={toggle} /></>}
+    {tracking ? <Tracking toggle={toggle}/> : session === undefined ? <Busy /> : session ?
+      <Workspace key={session.id} account={session} demo={Boolean(config?.demo)} toggle={toggle} signedOut={() => { bindRequestAccount(null); setSession(null) }} /> :
+      <><ErrorNote error={error} /><Login demo={Boolean(config?.demo)} signedIn={signedIn} toggle={toggle} /></>}
   </LanguageContext.Provider>
 }

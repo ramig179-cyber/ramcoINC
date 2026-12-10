@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { ArrowDown, ArrowRight, ArrowUp, Camera, ChevronRight, MapPin, Navigation, Plus, ScanLine, Truck, X } from 'lucide-react'
+import { ArrowDown, ArrowRight, ArrowUp, Camera, ChevronRight, MapPin, Plus, ScanLine, Truck, X } from 'lucide-react'
 import { localDate } from '../shared/config.ts'
 import type { DispatchOptions, Order, Route, ScanMode, ScanPreview, ScanResult } from '../shared/domain.ts'
-import { api, displayDate, useData } from './client.ts'
+import { api, displayDate, RequestError, useData } from './client.ts'
+import { DriverStopActions } from './DriverActions.tsx'
+import { useScanQueue } from './offline.ts'
 import { Badge, Busy, Empty, ErrorNote, Success, useLanguage } from './ui.tsx'
 
 export function Dispatch({ refresh, change, openOrder }: { refresh: number; change: () => void; openOrder: (id: string) => void }) {
@@ -61,7 +63,7 @@ export function Dispatch({ refresh, change, openOrder }: { refresh: number; chan
         </select></label><button className="button outline" disabled={busy || !orderId}><Plus size={17} />{t('Add stop', 'Ajouter un arrêt')}</button></form>}
         {route.stops.length ? <ol className="stop-list">{route.stops.map((stop, index) => <li key={stop.id}>
           <span className="stop-number">{index + 1}</span><div className="stop-copy"><button className="row-link" onClick={() => openOrder(stop.order_id)}>{stop.reference} · {stop.recipient}</button>
-            <span>{stop.street}, {stop.city} · {stop.pieces} {t('pieces', 'colis')}</span></div>
+            <span>{stop.street}, {stop.city} · {stop.loaded}/{stop.pieces} {t('loaded', 'chargés')} · {stop.delivered}/{stop.pieces} {t('verified', 'vérifiés')}</span></div>
           {route.status === 'draft' ? <div className="stop-tools">
             <button className="icon-button" aria-label={t('Move stop up', 'Monter l’arrêt')} disabled={busy || index === 0} onClick={() => void run(async () => { await api(routePath + '/stops/' + stop.id, 'PATCH', { direction: 'up' }) })}><ArrowUp size={17} /></button>
             <button className="icon-button" aria-label={t('Move stop down', 'Descendre l’arrêt')} disabled={busy || index === route.stops.length - 1} onClick={() => void run(async () => { await api(routePath + '/stops/' + stop.id, 'PATCH', { direction: 'down' }) })}><ArrowDown size={17} /></button>
@@ -70,12 +72,23 @@ export function Dispatch({ refresh, change, openOrder }: { refresh: number; chan
         </li>)}</ol> : <Empty title={t('No stops yet', 'Aucun arrêt')} />}
         {route.status === 'draft' && <button className="button primary" disabled={busy || !route.stops.length}
           onClick={() => void run(async () => { await api(routePath + '/publish', 'POST') })}>{t('Publish route', 'Publier la tournée')} <ArrowRight size={18} /></button>}
+        {route.status === 'published' && route.stops.some(stop => stop.loaded < stop.pieces) && <details className="action-details">
+          <summary>{t('Authorize departure with missing packages', 'Autoriser le départ avec des colis manquants')}</summary>
+          <form className="section-form" onSubmit={e => {
+            e.preventDefault()
+            const reason = new FormData(e.currentTarget).get('reason')
+            void run(async () => { await api(routePath + '/release', 'POST', { reason }) })
+          }}>
+            <label className="field">{t('Override reason', 'Motif de la dérogation')}<input name="reason" required minLength={3} maxLength={500}/></label>
+            <button className="button outline" disabled={busy}>{t('Authorize departure', 'Autoriser le départ')}</button>
+          </form>
+        </details>}
       </section>}
     </div>
   </>
 }
 
-function CameraScanner({ detected }: { detected: (code: string) => void }) {
+export function CameraScanner({ detected }: { detected: (code: string) => void }) {
   const { t } = useLanguage()
   const video = useRef<HTMLVideoElement>(null)
   const stream = useRef<MediaStream | null>(null)
@@ -142,7 +155,7 @@ function CameraScanner({ detected }: { detected: (code: string) => void }) {
     }
   }
   return <div className="camera-box">
-    <div className="camera-preview" hidden={cameraState !== 'on'}><video ref={video} muted playsInline aria-label={t('Package scanner camera', 'Caméra du lecteur de colis')} /><span aria-hidden="true" /></div>
+    <div className="camera-preview" hidden={cameraState === 'off'}><video ref={video} muted playsInline aria-label={t('Package scanner camera', 'Caméra du lecteur de colis')} /><span aria-hidden="true" /></div>
     {cameraState === 'off' ? <button className="button primary full large-action" onClick={() => void start()}><Camera size={23} />{t('Open camera', 'Ouvrir la caméra')}</button> :
       <button className="button outline full" onClick={stop}><X size={18} />{cameraState === 'opening' ? t('Cancel camera request', 'Annuler la demande de caméra') : t('Close camera', 'Fermer la caméra')}</button>}
     {error && <p role="alert" className="notice error">{error === 'secure' ? t('Camera access requires HTTPS on a phone. You can enter the package ID below.', 'La caméra exige HTTPS sur un téléphone. Vous pouvez saisir l’identifiant du colis ci-dessous.') :
@@ -150,47 +163,80 @@ function CameraScanner({ detected }: { detected: (code: string) => void }) {
   </div>
 }
 
-export function Driver({ scan, refresh, change, goScan }: { scan: boolean; refresh: number; change: () => void; goScan: () => void }) {
+export function Driver({ accountId, scan, refresh, change, goScan }: {
+  accountId: string; scan: boolean; refresh: number; change: () => void; goScan: () => void;
+}) {
   const { t, lang, label } = useLanguage()
   const { data: routes = [], loading, error } = useData<Route[]>('/routes', refresh, 15_000)
   const [selected, select] = useState('')
   const [mode, setMode] = useState<ScanMode>('load')
   const [code, setCode] = useState('')
   const [preview, setPreview] = useState<ScanPreview>()
+  const [offlineCandidate, setOfflineCandidate] = useState(false)
   const [operationId, setOperationId] = useState('')
   const [result, setResult] = useState<ScanResult>()
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<unknown>()
-  const route = routes.find(route => route.id === selected) ?? routes.find(route => route.status !== 'completed') ?? routes[0]
+  const [activeStop, setActiveStop] = useState('')
+  const { entries, error: queueError, add: enqueue, remove: discard } = useScanQueue(accountId, change)
+  useEffect(() => { void import('jsqr').catch(() => undefined) }, [])
+  const route = routes.find(route => route.id === selected) ??
+    routes.find(route => route.service_date === localDate() && route.status !== 'completed') ??
+    routes.find(route => route.status !== 'completed') ?? routes[0]
   const routePath = '/routes/' + route?.id
   const total = route?.stops.reduce((quantity, stop) => quantity + stop.pieces, 0) ?? 0
   const loaded = route?.stops.reduce((quantity, stop) => quantity + stop.loaded, 0) ?? 0
-  function reset() { setCode(''); setPreview(undefined); setResult(undefined); setActionError(undefined) }
+  const remaining = route?.stops.filter(stop => !['delivered', 'partial', 'failed'].includes(stop.status)).length ?? 0
+  function reset() { setCode(''); setPreview(undefined); setResult(undefined); setActionError(undefined); setOfflineCandidate(false) }
   async function run(action: () => Promise<void>) {
     if (busy) return
     setBusy(true); setActionError(undefined)
     try { await action() } catch (error) { setActionError(error) } finally { setBusy(false) }
   }
   function lookup(value: string) {
-    setCode(value); setPreview(undefined); setResult(undefined)
+    const code = value.trim()
+    if (!code || busy) return
+    setCode(code); setPreview(undefined); setResult(undefined); setOfflineCandidate(false)
     void run(async () => {
-      const piece = await api<ScanPreview>(routePath + '/scan/preview', 'POST', { code: value })
-      setOperationId(crypto.randomUUID()); setPreview(piece)
+      setOperationId(crypto.randomUUID())
+      try {
+        const piece = await api<ScanPreview>(routePath + '/scan/preview', 'POST', { code })
+        setPreview(piece)
+      } catch (error) {
+        if (!(error instanceof RequestError) || error.code !== 'connection') throw error
+        setOfflineCandidate(true)
+      }
     })
+  }
+  async function queue() {
+    if (!route) return
+    try { await enqueue(route.id, mode, code, operationId); reset() }
+    catch { throw new RequestError('queue_unavailable') }
   }
   function confirm() {
     void run(async () => {
-      const result = await api<ScanResult>(routePath + '/scan', 'POST', { code, mode, operation_id: operationId })
-      setResult(result); setPreview(undefined); setCode(''); change()
+      try {
+        const result = await api<ScanResult>(routePath + '/scan', 'POST', { code, mode, operation_id: operationId, queue_actor: accountId })
+        setResult(result); setPreview(undefined); setCode(''); change()
+      } catch (error) {
+        if (!(error instanceof RequestError) || error.code !== 'connection') throw error
+        await queue()
+      }
     })
   }
   return <>
     <div className="page-title"><div><h1>{scan ? t('Scan package', 'Scanner un colis') : t('My routes', 'Mes tournées')}</h1>
       <p>{scan ? t('Scan and confirm package movements while stationary.', 'Scannez et confirmez les mouvements des colis à l’arrêt.') :
         t('Review assigned stops and check your load before departure.', 'Consultez vos arrêts et vérifiez le chargement avant le départ.')}</p></div></div>
-    <ErrorNote error={error || actionError} />
+    <ErrorNote error={actionError || queueError || (error instanceof RequestError && error.code === 'connection' && routes.length ? null : error)} />
+    {entries.length > 0 && <section className="panel form-section stack-panel socket-queue" aria-label={t('Scan synchronization', 'Synchronisation des scans')}>
+      <strong>{entries.filter(entry => !entry.error).length} {t('scans pending server verification', 'scans en attente de vérification serveur')}</strong>
+      {entries.filter(entry => entry.error).map(entry => <div className="definition" key={entry.operation_id}>
+        <ErrorNote error={new RequestError(entry.error!)}/><button className="button outline" onClick={() => void discard(entry.operation_id).catch(() => setActionError(new RequestError('queue_unavailable')))}>
+          {t('Dismiss rejected scan', 'Masquer le scan refusé')}</button></div>)}
+    </section>}
     {loading && !route ? <Busy /> : !route ? <section className="panel"><Empty title={t('No published routes', 'Aucune tournée publiée')} /></section> : <>
-      <label className="field route-picker">{t('Assigned route', 'Tournée affectée')}<select value={route.id} disabled={busy} onChange={e => { select(e.target.value); reset() }}>
+      <label className="field route-picker">{t('Assigned route', 'Tournée affectée')}<select value={route.id} disabled={busy} onChange={e => { select(e.target.value); setActiveStop(''); reset() }}>
         {routes.map(route => <option key={route.id} value={route.id}>{route.name} · {displayDate(route.service_date, lang)} · {route.vehicle}</option>)}</select></label>
       {scan ? <section className="panel form-section scanner">
         <div className="section-title"><h2>{t('Scan mode', 'Mode de lecture')}</h2><Badge status={route.status} /></div>
@@ -200,28 +246,35 @@ export function Driver({ scan, refresh, change, goScan }: { scan: boolean; refre
         <CameraScanner key={route.id + ':' + mode} detected={lookup} />
         <form className="action-form" onSubmit={e => { e.preventDefault(); lookup(code) }}>
           <label className="field">{t('Manual package ID', 'Identifiant du colis')}<input required maxLength={100} value={code} disabled={busy} placeholder="PKG-0000001-01"
-            onChange={e => { setCode(e.target.value); setPreview(undefined); setResult(undefined) }} /></label>
+            onChange={e => { setCode(e.target.value); setPreview(undefined); setResult(undefined); setOfflineCandidate(false) }} /></label>
           <button className="button outline" disabled={busy}>{t('Find package', 'Trouver le colis')}</button>
         </form>
         {preview && <div className="scan-result"><strong>{preview.reference}</strong><span>{preview.order_reference} · {preview.city}</span>
           <Badge status={preview.status} /><button className="button primary full" disabled={busy} onClick={confirm}>{t('Confirm', 'Confirmer')} · {label(mode)}</button></div>}
-        {result && <Success>{result.reference} · {result.already_done ? t('Already recorded', 'Déjà enregistré') : label(result.status)}</Success>}
+        {offlineCandidate && <div className="scan-result" role="status"><strong>{t('Server verification pending', 'Vérification serveur en attente')}</strong>
+          <span>{t('Queue this scan and verify it when connectivity returns.', 'Mettez ce scan en file et vérifiez-le au retour de la connexion.')}</span>
+          <button className="button primary" disabled={busy} onClick={() => void run(queue)}>{t('Queue scan', 'Mettre le scan en file')}</button></div>}
+        {result && <Success>{result.reference} · {result.already_done ? t('Already recorded', 'Déjà enregistré') :
+          mode === 'deliver' && route.requires_completion ? t('Verified for delivery', 'Vérifié pour la livraison') : label(result.status)}</Success>}
       </section> : <>
         <section className="panel form-section stack-panel driver-summary">
           <div className="section-title"><div><h2><Truck size={21} />{route.name}</h2><p>{route.vehicle} · {route.stops.length} {route.stops.length === 1 ? t('stop', 'arrêt') : t('stops', 'arrêts')}</p></div><Badge status={route.status} /></div>
           <div className="definition"><span>{t('Pieces loaded', 'Colis chargés')}</span><strong>{loaded} / {total}</strong></div>
+          <div className="definition"><span>{t('Remaining stops', 'Arrêts restants')}</span><strong>{remaining}</strong></div>
           <progress value={loaded} max={total || 1} aria-label={t('Pieces loaded', 'Colis chargés')} />
           <div className="actions"><button className="button primary large-action" onClick={goScan}><ScanLine size={22}/>{t('Scan package', 'Scanner un colis')}</button>
             {route.status === 'published' && <button className="button outline large-action" disabled={busy} onClick={() => void run(async () => {
               await api(routePath + '/start', 'POST'); change()
             })}>{t('Start route', 'Commencer la tournée')} <ArrowRight size={18} /></button>}</div>
         </section>
-        <section className="panel form-section"><h2><MapPin size={19}/>{t('Stops', 'Arrêts')}</h2><ol className="stop-list">
+        <section className="panel form-section"><h2><MapPin size={19}/>{t('Stops', 'Arrêts')}</h2><ol className="stop-list driver-stop-list">
           {route.stops.map((stop, index) => <li key={stop.id}><span className="stop-number">{index + 1}</span>
             <div className="stop-copy"><strong>{stop.recipient}</strong><span>{stop.street}{stop.unit && ', ' + stop.unit}, {stop.city}</span>
-              <span>{stop.window && stop.window + ' · '}{stop.delivered}/{stop.pieces} {t('delivered', 'livrés')}</span>{stop.instructions && <span>{stop.instructions}</span>}</div>
-            <a className="icon-button" href={'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent([stop.street, stop.city, stop.postal_code, 'QC'].join(', '))}
-              target="_blank" rel="noopener" aria-label={t('Navigate to stop', 'Itinéraire vers l’arrêt')}><Navigation size={18} /></a></li>)}
+              <span>{stop.window && stop.window + ' · '}{stop.delivered}/{stop.pieces} {t('verified', 'vérifiés')}</span>{stop.instructions && <span>{stop.instructions}</span>}
+              <Badge status={stop.status}/></div>
+            <button className="button outline" aria-expanded={activeStop === stop.id} onClick={() => setActiveStop(activeStop === stop.id ? '' : stop.id)}>
+              {t('Stop actions', 'Actions de l’arrêt')}</button>
+            {activeStop === stop.id && <DriverStopActions stop={stop} route={route} changed={change}/>}</li>)}
         </ol></section>
       </>}
     </>}

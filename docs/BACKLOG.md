@@ -1,11 +1,8 @@
 # Delivery OS backlog
 
-## Milestone 2 · Operational pilot
+## Milestone 2 · Pilot validation
 
-- Run the device and printer pilot on iOS Safari, Android Chrome, and representative 4 × 6 hardware over trusted HTTPS.
-- Add driver attempts, partial and failed outcomes, proof of delivery, exceptions, and authorized corrections.
-- Add warehouse custody, receiving, putaway, loading discrepancies, and returns. Preserve the direct delivery path.
-- Add linked return and exchange workflows, customer tracking links, and validated CSV/XLSX import.
+- Run the physical device and printer pilot on iOS Safari, Android Chrome, and representative 4 × 6 hardware over trusted HTTPS.
 - Complete a bilingual and accessibility review with pilot users.
 - Define data retention, restore testing, and access policy before collecting live customer information.
 

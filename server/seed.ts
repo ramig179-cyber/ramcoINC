@@ -39,7 +39,7 @@ export async function seedOrders(db: Database) {
     orders.push(await createOrder(db, retailer, undefined, randomUUID(), order))
   }
   const { vehicles } = await dispatchOptions(db, admin)
-  const previous = await createRoute(db, admin, { name: 'Montréal Centre', service_date: yesterday, vehicle_id: vehicles[0].id, driver_id: driver.id })
+  const previous = await createRoute(db, admin, { name: 'Montréal Centre', service_date: yesterday, vehicle_id: vehicles[0].id, driver_id: driver.id }, false)
   await assignOrder(db, admin, previous.id, orders[0].id)
   await publishRoute(db, admin, previous.id)
   for (const piece of orders[0].packages) await commitScan(db, driver, previous.id, { code: piece.scan_code, mode: 'load', operation_id: randomUUID() })

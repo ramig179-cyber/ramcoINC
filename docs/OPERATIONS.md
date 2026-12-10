@@ -23,6 +23,14 @@ Routes below use the `/api` prefix. Reads return JSON except for labels. Writes 
 | Stops | `POST /routes/:id/stops`, `PATCH /routes/:id/stops/:stop`, `DELETE /routes/:id/stops/:order` | Admin |
 | Route actions | `POST /routes/:id/publish`, `POST /routes/:id/start` | Admin publish, assigned driver start |
 | Scanning | `POST /routes/:id/scan/preview`, `POST /routes/:id/scan` | Assigned driver |
+| Stop activity | `POST /routes/:id/stops/:order/attempt`, `/exception`, `/charge` | Assigned driver |
+| Warehouse | `GET /warehouse`, `GET /warehouse/lookups`, `POST /warehouse/preview`, `POST /warehouse/movements`, `GET /warehouse/packages/:id/movements` | Admin or warehouse |
+| Warehouse locations | `POST /warehouse/locations` | Admin |
+| Proof and status | `GET /orders/:id/operations`, `GET /proofs/:id`, `GET /orders/events` | Admin or own retailer, assigned driver can retrieve proof |
+| Returns | `POST /orders/:id/returns`, `GET /returns`, `PATCH /returns/:id` | Admin or own retailer, warehouse reads fulfillment queue, admin reviews |
+| Reviews and recovery | `GET /exceptions`, `PATCH /exceptions/:id`, `PATCH /charges/:id`, `PATCH /orders/:id/status`, `POST /routes/:id/release`, `GET /audit` | Admin |
+| Tracking | `POST /orders/:id/tracking`, `DELETE /orders/:id/tracking`, `POST /tracking/lookup` | Admin or own retailer manages links, public lookup requires valid opaque token |
+| Imports | `GET /imports/template.xlsx`, `GET /imports`, `POST /imports/preview`, `POST /imports/:id/confirm` | Admin or own retailer |
 | Access | `GET /accounts`, `PATCH /accounts/:id`, `POST /invitations`, `POST /invitations/redeem` | Admin or valid live invitation for redemption |
 | Setup | `GET /organizations`, `POST /organizations`, `POST /vehicles` | Admin |
 
