@@ -6,30 +6,34 @@ import express from 'express'
 import { emailAddress, passwordInput } from '../shared/domain.ts'
 import { createApp } from './app.ts'
 import { seedAccounts } from './auth.ts'
-import { openDatabase } from './db.ts'
+import { one, openDatabase, openManagedDatabase } from './db.ts'
 import { seedOrders } from './seed.ts'
 import { startCommercialJobs } from './commercial-jobs.ts'
 import { localRouting, roadRouting } from './routing-provider.ts'
 import { notificationRelay } from './notifications.ts'
+import { runtimeEnvironment, value } from './environment.ts'
+import { log } from './monitoring.ts'
 
 const env = process.env
-const host = env.HOST ?? '127.0.0.1'
-const port = Number(env.PORT ?? 4173)
 const dev = process.argv.includes('--dev')
-const demo = env.DEMO_MODE !== '0'
-const origin = env.APP_ORIGIN ? new URL(env.APP_ORIGIN).origin : undefined
-const secure = Boolean(env.TLS_CERT_FILE && env.TLS_KEY_FILE)
-if ((env.TLS_CERT_FILE || env.TLS_KEY_FILE) && !secure) throw new Error('Set both TLS_CERT_FILE and TLS_KEY_FILE.')
-if ((!['localhost', '127.0.0.1', '::1'].includes(host) || !demo) && (!secure || !origin?.startsWith('https://'))) {
-  throw new Error('A configured HTTPS origin and certificate are required for non-loopback or non-demo access.')
-}
-if (origin && secure !== origin.startsWith('https://')) throw new Error('APP_ORIGIN must match the configured transport.')
-const tls = secure ? { cert: await readFile(env.TLS_CERT_FILE!), key: await readFile(env.TLS_KEY_FILE!) } : null
-const db = await openDatabase(env.DATA_DIR ?? (demo ? '.data/demo' : '.data/private'))
-const owner = !demo && env.OWNER_EMAIL && env.OWNER_PASSWORD
-  ? { email: emailAddress.parse(env.OWNER_EMAIL), password: passwordInput.parse(env.OWNER_PASSWORD) }
+const { environment,release,demo,host,port,secure,origin,publicOrigin,proxy,tls,database,security,ca } = await runtimeEnvironment()
+if (dev && release) throw new Error('Dev middleware is disabled in production and staging.')
+const db = database ? await openManagedDatabase(database,ca) : await openDatabase(env.DATA_DIR ?? (demo ? '.data/demo' : '.data/private'))
+const ownerEmail = await value('OWNER_EMAIL')
+const ownerPassword = await value('OWNER_PASSWORD')
+const owner = !demo && ownerEmail && ownerPassword
+  ? { email: emailAddress.parse(ownerEmail), password: passwordInput.parse(ownerPassword) }
   : undefined
 await seedAccounts(db, demo, owner)
+await db.transaction(async tx => {
+  const result = await one<{ app_environment: string | null }>(tx,'SELECT app_environment FROM instance_mode FOR UPDATE')
+  if (result.app_environment && result.app_environment !== environment) throw new Error('Use a separate database for this APP_ENV.')
+  if (!result.app_environment) await tx.query('UPDATE instance_mode SET app_environment=$1',[environment])
+})
+if (!demo && !security?.enrollment && await one(db,`SELECT a.id FROM accounts a JOIN memberships m ON m.account_id=a.id
+  LEFT JOIN admin_authenticators f ON f.account_id=a.id WHERE a.active AND m.role='admin' AND f.account_id IS NULL`)) {
+  throw new Error('An unenrolled administrator needs OWNER_MFA_ENROLLMENT_TOKEN.')
+}
 if (demo) await seedOrders(db)
 const webhookOrigins = (env.WEBHOOK_ALLOWED_ORIGINS ?? '').split(',').map(value => value.trim()).filter(Boolean).map(value => {
   const target = new URL(value)
@@ -39,11 +43,12 @@ const webhookOrigins = (env.WEBHOOK_ALLOWED_ORIGINS ?? '').split(',').map(value 
   return target.origin
 })
 const routing = env.ROUTING_OSRM_URL ? roadRouting(env.ROUTING_OSRM_URL) : localRouting
-if (env.NOTIFICATION_RELAY_URL && (demo || !env.NOTIFICATION_RELAY_TOKEN || !origin)) {
+const notificationToken = await value('NOTIFICATION_RELAY_TOKEN')
+if (env.NOTIFICATION_RELAY_URL && (demo || !notificationToken || !origin)) {
   throw new Error('The notification relay requires a private instance with APP_ORIGIN and a relay token.')
 }
-const notifications = env.NOTIFICATION_RELAY_URL ? notificationRelay(env.NOTIFICATION_RELAY_URL, env.NOTIFICATION_RELAY_TOKEN!) : undefined
-const app = createApp(db, { demo, secure, dev, origin, webhookOrigins, routing })
+const notifications = env.NOTIFICATION_RELAY_URL ? notificationRelay(env.NOTIFICATION_RELAY_URL, notificationToken!) : undefined
+const app = createApp(db, { demo, secure, dev, origin, publicOrigin, proxy, security, webhookOrigins, routing })
 const server = tls ? httpsServer(tls, app) : httpServer(app)
 const vite = dev ? await (await import('vite')).createServer({ configLoader: 'native', server: { middlewareMode: true, hmr: { server } } }) : null
 if (vite) {
@@ -52,14 +57,15 @@ if (vite) {
   const dist = resolve('dist')
   await readFile(resolve(dist, 'index.html'))
   app.use(express.static(dist, { index: false, maxAge: 0 }))
-  app.get(['/', '/invite'], (_req, res) => { res.sendFile(resolve(dist, 'index.html')) })
-  app.get('/track', (_req, res) => {
+  app.get(['/', '/invite', '/business', '/business/:page'], (_req, res) => { res.sendFile(resolve(dist, 'index.html')) })
+  app.get(['/track','/reset'], (_req, res) => {
     res.setHeader('X-Robots-Tag', 'noindex, nofollow')
     res.sendFile(resolve(dist, 'index.html'))
   })
 }
-server.listen(port, host, () => console.info('Delivery OS · ' + (origin ?? `${secure ? 'https' : 'http'}://${host}:${port}`)))
-const stopCommercialJobs = startCommercialJobs(db, webhookOrigins, origin ?? `${secure ? 'https' : 'http'}://${host}:${port}`, notifications)
+const site = origin ?? `${secure ? 'https' : 'http'}://${host}:${port}`
+server.listen(port, host, () => log('server_started',{ environment,site }))
+const stopCommercialJobs = startCommercialJobs(db,webhookOrigins,site,notifications,security)
 const shutdown = () => {
   server.closeAllConnections()
   server.close(async () => {

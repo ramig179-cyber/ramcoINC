@@ -6,19 +6,24 @@ import { one, rows } from './db.ts'
 import type { Database, Queryable } from './db.ts'
 import { ApiError } from './errors.ts'
 
-function scrypt(password: string, salt: string) {
-  return new Promise<Buffer>((resolve, reject) => {
-    scryptCallback(password, salt, 64, { N: 65_536, r: 8, p: 1, maxmem: 96 * 1024 * 1024 },
-      (error, key) => error ? reject(error) : resolve(key))
-  })
+let activeHashes = 0
+async function scrypt(password: string, salt: string) {
+  if (activeHashes >= 6) throw new ApiError(429, 'rate_limited')
+  activeHashes++
+  try {
+    return await new Promise<Buffer>((resolve, reject) => {
+      scryptCallback(password, salt, 64, { N: 65_536, r: 8, p: 1, maxmem: 96 * 1024 * 1024 },
+        (error, key) => error ? reject(error) : resolve(key))
+    })
+  } finally { activeHashes-- }
 }
 const hours = 12
-const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
-const issueToken = () => randomBytes(32).toString('base64url')
+export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
+export const issueToken = () => randomBytes(32).toString('base64url')
 const accountColumns = `a.id, a.name, a.email, a.active, m.role, m.organization_id, o.name AS organization`
 const accountTables = `accounts a JOIN memberships m ON a.id = m.account_id LEFT JOIN organizations o ON m.organization_id = o.id`
 
-async function hashPassword(password: string) {
+export async function hashPassword(password: string) {
   const salt = randomBytes(16).toString('hex')
   return salt + ':' + (await scrypt(password, salt)).toString('hex')
 }
@@ -31,38 +36,51 @@ async function checkPassword(password: string, stored?: string) {
 
 export function sessionCookie(token: string, secure: boolean) {
   const maxAge = token ? hours * 3600 : 0
-  return `delivery_session=${token}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`
+  return `${secure ? '__Host-' : ''}delivery_session=${token}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`
 }
 
-export function readSession(cookie?: string) {
-  return cookie?.match(/(?:^|;\s*)delivery_session=([\w-]{43})(?:;|$)/)?.[1]
+export function readSession(cookie?: string, secure = false) {
+  const expression = secure ? /(?:^|;\s*)__Host-delivery_session=([\w-]{43})(?:;|$)/ : /(?:^|;\s*)delivery_session=([\w-]{43})(?:;|$)/
+  return cookie?.match(expression)?.[1]
 }
 
-export function sessionAccount(db: Database, token: string) {
-  return one<Account>(db, `SELECT ${accountColumns} FROM sessions s JOIN ${accountTables} ON s.account_id = a.id
-    WHERE s.token_hash = $1 AND s.expires_at > now() AND a.active`, [hashToken(token)])
+export async function sessionAccount(db: Database, token: string, requireMfa = false, heartbeat = true) {
+  const digest = hashToken(token)
+  const record = await one<Account & { last_seen_at: string }>(db, `SELECT ${accountColumns},s.last_seen_at
+    FROM sessions s JOIN ${accountTables} ON s.account_id=a.id WHERE s.token_hash=$1 AND s.expires_at>now() AND a.active
+    AND (NOT $2::boolean OR m.role<>'admin' OR s.mfa_verified)
+    AND s.last_seen_at > now() - CASE WHEN m.role='admin' AND $2 THEN interval '30 minutes' ELSE interval '2 hours' END`, [digest, requireMfa])
+  if (!record) return
+  const { last_seen_at, ...account } = record
+  if (heartbeat && Date.now() - Date.parse(last_seen_at) >= 60_000) await db.query(
+    "UPDATE sessions SET last_seen_at=now() WHERE token_hash=$1 AND last_seen_at < now()-interval '1 minute'", [digest])
+  return account
 }
 
 export async function closeSession(db: Database, token: string) {
   await db.query('DELETE FROM sessions WHERE token_hash = $1', [hashToken(token)])
 }
 
-export async function login(db: Database, email: string, password: string) {
-  const account = await one<Account & { password_hash: string }>(db,
-    `SELECT ${accountColumns}, a.password_hash FROM ${accountTables} WHERE a.email = $1`, [email])
+export async function authenticatePassword(db: Database, email: string, password: string) {
+  const account = await one<Account & { password_hash: string; credential_version: number }>(db,
+    `SELECT ${accountColumns},a.password_hash,a.credential_version FROM ${accountTables} WHERE a.email=$1`, [email])
   const passwordMatches = await checkPassword(password, account?.password_hash)
   if (!account?.active || !passwordMatches) throw new ApiError(401, 'invalid_login')
-  const token = issueToken()
-  await db.transaction(async tx => {
-    await tx.exec('DELETE FROM sessions WHERE expires_at <= now()')
-    await tx.query(`INSERT INTO sessions (token_hash, account_id, expires_at)
-      VALUES ($1, $2, now() + interval '12 hours')`, [hashToken(token), account.id])
-  })
   const profile: Account = {
     id: account.id, name: account.name, email: account.email, role: account.role,
     organization_id: account.organization_id, organization: account.organization, active: account.active,
   }
-  return { token, account: profile }
+  return { account: profile, version: account.credential_version }
+}
+
+export async function issueSession(tx: Queryable, account: Account, version: number, verified: boolean, old?: string) {
+  const token = issueToken()
+  const valid = await one(tx, 'SELECT id FROM accounts WHERE id=$1 AND active AND credential_version=$2 FOR UPDATE', [account.id, version])
+  if (!valid) throw new ApiError(401, 'sign_in_required')
+  if (old) await tx.query('DELETE FROM sessions WHERE token_hash=$1', [hashToken(old)])
+  await tx.query(`INSERT INTO sessions(token_hash,account_id,expires_at,mfa_verified)
+    VALUES ($1,$2,now()+interval '12 hours',$3)`, [hashToken(token), account.id, verified])
+  return token
 }
 
 async function addAccount(db: Queryable, name: string, email: string, hash: string, role: Role, organizationId: string | null) {
@@ -77,8 +95,11 @@ export function listAccounts(db: Database) {
 }
 
 export async function invite(db: Database, actor: Account, form: z.infer<typeof inviteInput>) {
+  return db.transaction(tx => inviteInTransaction(tx, actor, form))
+}
+
+export async function inviteInTransaction(tx: Queryable, actor: Account, form: z.infer<typeof inviteInput>) {
   const token = issueToken()
-  await db.transaction(async tx => {
     if (await one(tx, 'SELECT 1 FROM accounts WHERE email = $1', [form.email])) throw new ApiError(409, 'email_exists')
     if (form.organization_id && !await one(tx, 'SELECT 1 FROM organizations WHERE id = $1', [form.organization_id])) {
       throw new ApiError(404, 'not_found')
@@ -89,7 +110,6 @@ export async function invite(db: Database, actor: Account, form: z.infer<typeof 
     [hashToken(token), form.email, form.name, form.role, form.organization_id, actor.id])
     await tx.query(`INSERT INTO admin_events (actor_id, kind, details) VALUES ($1, 'invited', $2)`,
       [actor.id, JSON.stringify(form)])
-  })
   return token
 }
 
@@ -107,12 +127,29 @@ export async function redeemInvitation(db: Database, token: string, password: st
 export async function setAccountActive(db: Database, actor: Account, target: string, active: boolean) {
   if (actor.id === target) throw new ApiError(409, 'self_revoke')
   await db.transaction(async tx => {
-    if (!await one(tx, 'UPDATE accounts SET active = $2 WHERE id = $1 RETURNING id', [target, active])) {
+    if (!await one(tx, 'UPDATE accounts SET active=$2,credential_version=credential_version+1 WHERE id=$1 RETURNING id', [target, active])) {
       throw new ApiError(404, 'not_found')
     }
     if (!active) await tx.query('DELETE FROM sessions WHERE account_id = $1', [target])
     await tx.query(`INSERT INTO admin_events (actor_id, kind, details) VALUES ($1, 'account_access_changed', $2)`,
       [actor.id, JSON.stringify({ target, active })])
+  })
+}
+
+export function setEmployeeRole(db: Database, actor: Account, target: string, role: 'driver'|'warehouse'|'finance', reason: string) {
+  return db.transaction(async tx => {
+    const member=await one<{ role:string }>(tx,`SELECT m.role FROM memberships m JOIN accounts a ON a.id=m.account_id
+      WHERE a.id=$1 FOR UPDATE OF a,m`,[target])
+    if (!member || !['driver','warehouse','finance'].includes(member.role)) throw new ApiError(404,'not_found')
+    if (member.role===role) return
+    if (member.role==='driver' && await one(tx,"SELECT id FROM routes WHERE driver_id=$1 AND status<>'completed' LIMIT 1",[target])) {
+      throw new ApiError(409,'role_in_use')
+    }
+    await tx.query('UPDATE memberships SET role=$2 WHERE account_id=$1',[target,role])
+    await tx.query('UPDATE accounts SET credential_version=credential_version+1 WHERE id=$1',[target])
+    await tx.query('DELETE FROM sessions WHERE account_id=$1',[target])
+    await tx.query("INSERT INTO admin_events(actor_id,kind,details) VALUES ($1,'employee_role_changed',$2)",
+      [actor.id,JSON.stringify({target,from:member.role,to:role,reason})])
   })
 }
 

@@ -287,7 +287,14 @@ test('performance pilot handles five active routes, 60 deliveries and 210 packag
   }))
   const activationMs = performance.now() - start - planningMs
   const polling = performance.now()
-  const views = await Promise.all(fleet.map(item => request<{ id: string; status: string; stops: { loaded: number }[] }[]>('/routes', 200, item.operator)))
+  const [views,retailerViews] = await Promise.all([
+    Promise.all(fleet.map(item => request<{ id: string; status: string; stops: { loaded: number }[] }[]>('/routes', 200, item.operator))),
+    Promise.all([retailer,other].map(session=>request<OrderDetail[]>('/orders',200,session))),
+  ])
+  for (const [index,tenant] of [retailer,other].entries()) {
+    assert.ok(retailerViews[index].every(order=>order.organization_id===tenant.account.organization_id))
+    assert.equal(retailerViews[index].filter(order=>order.delivery_date===serviceDate).length,30)
+  }
   let total = 0
   for (const [index, view] of views.entries()) {
     const active = view.find(item => item.id === fleet[index].id)!
@@ -304,6 +311,6 @@ test('performance pilot handles five active routes, 60 deliveries and 210 packag
   const adminIds = new Set(adminList.map(item => item.id))
   assert.ok([...otherRoutes, ...fleet.map(item => item.id)].every(id => adminIds.has(id)))
   t.diagnostic('Five concurrent previews ' + Math.round(planningMs) + ' ms, approval/publish/210 scans/departure ' +
-    Math.round(activationMs) + ' ms, five concurrent driver reads ' + Math.round(pollingMs) + ' ms, ' +
+    Math.round(activationMs) + ' ms, simultaneous reads from five drivers and two retailers ' + Math.round(pollingMs) + ' ms, ' +
     'dispatcher index of at least 50 routes ' + Math.round(performance.now() - routeListStart) + ' ms')
 })

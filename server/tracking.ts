@@ -29,6 +29,9 @@ export async function trackingLink(db: Database, actor: Actor, orderId: string, 
   const { secret } = await one<{ secret: string }>(db, "SELECT secret FROM instance_secrets WHERE name = 'tracking'")
   return withActor(db, actor, async tx => {
     await visibleOrder(tx, orderId)
+    if (await one(tx,'SELECT id FROM orders WHERE id=$1 AND contact_redacted_at IS NOT NULL',[orderId])) {
+      throw new ApiError(404,'tracking_unavailable')
+    }
     const current = !renew && await one<{ nonce: string; expires_at: string }>(tx,
       'SELECT nonce, expires_at FROM tracking_links WHERE order_id = $1 AND revoked_at IS NULL AND expires_at > now()', [orderId])
     if (current) return { token: tokenFor(secret, current.nonce), expires_at: current.expires_at }

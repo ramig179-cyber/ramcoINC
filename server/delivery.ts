@@ -182,9 +182,11 @@ export function correctOrderStatus(db: Database, actor: Actor, orderId: string, 
   return withActor(db, actor, async tx => {
     const assigned = await one<{ route_id: string }>(tx, 'SELECT route_id FROM route_stops WHERE order_id = $1', [orderId])
     const route = assigned ? await findRoute(tx, assigned.route_id) : null
-    const order = await one<{ status: OrderStatus }>(tx, 'SELECT status FROM orders WHERE id = $1 FOR UPDATE', [orderId])
+    const order = await one<{ status: OrderStatus; contact_redacted_at: string | null }>(tx,
+      'SELECT status,contact_redacted_at FROM orders WHERE id=$1 FOR UPDATE',[orderId])
     if (!order) throw new ApiError(404, 'not_found')
     if (form.status === order.status) throw new ApiError(409, 'status_unchanged')
+    if (order.contact_redacted_at && !terminal.has(form.status)) throw new ApiError(409,'correction_conflict')
     const pieces = await rows<{ status: PackageStatus }>(tx, "SELECT status FROM packages WHERE order_id = $1 AND status <> 'voided'", [orderId])
     if (pieces.some(piece => piece.status === 'returned')) throw new ApiError(409, 'correction_conflict')
     const verified = pieces.filter(piece => piece.status === 'delivered').length

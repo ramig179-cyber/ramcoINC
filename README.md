@@ -42,6 +42,8 @@ Use the [Milestone 3 guide](docs/MILESTONE-3.md) for billing, expenses, route ta
 
 Use the [Milestone 4 guide](docs/MILESTONE-4.md) for dispatch planning, live GPS, notification simulation, store connectors, and the offline driver workflow.
 
+Milestone 5 adds the [local business website](http://127.0.0.1:4173/business), retailer onboarding and owner settings. See the [production readiness report](docs/PRODUCTION-READINESS.md), [deployment checklist](docs/PRODUCTION-DEPLOYMENT.md) and [physical device acceptance guide](docs/PHYSICAL-DEVICE-ACCEPTANCE.md).
+
 ## Pricing
 
 | Service | Base includes first two pieces | Extra piece |

@@ -109,7 +109,7 @@ export function DriverStopActions({ stop, route, changed, enqueue, pending }: { 
       await api(path, 'POST', values)
       setMessage(kind === 'attempt' ? t('Delivery attempt saved.', 'Tentative de livraison enregistrée.') : t('Exception reported.', 'Exception signalée.'))
     } catch (error) {
-      if (!(error instanceof RequestError) || error.code !== 'connection') throw error
+      if (!(error instanceof RequestError) || (error.code!=='connection' && error.status!==429 && error.status<500)) throw error
       await enqueue(path, kind, values)
       setMessage(t('Saved on this device. Awaiting server verification.', 'Enregistré sur cet appareil. Vérification serveur en attente.'))
     }

@@ -2,12 +2,16 @@ import { createContext, useContext } from 'react'
 import type { ReactNode } from 'react'
 import { AlertCircle, Check, LoaderCircle } from 'lucide-react'
 import type { Language } from '../shared/domain.ts'
+import type { BusinessProfile,Catalog } from '../shared/launch.ts'
 import { RequestError } from './client.ts'
 
 export const LanguageContext = createContext<Language>('en')
+export const BusinessContext = createContext<{ profile?:BusinessProfile; services?:Catalog }>({})
 export function useLanguage() {
   const lang = useContext(LanguageContext)
-  return { lang, t: (en: string, fr: string) => lang === 'fr' ? fr : en, label: (key: string) => labels[key]?.[lang === 'fr' ? 1 : 0] ?? key }
+  const business = useContext(BusinessContext)
+  return { lang,business, t: (en: string, fr: string) => lang === 'fr' ? fr : en,
+    label: (key: string) => business.services?.[key as keyof Catalog]?.name[lang] ?? labels[key]?.[lang === 'fr' ? 1 : 0] ?? key }
 }
 
 const labels: Record<string, [string, string]> = {
@@ -55,6 +59,14 @@ const labels: Record<string, [string, string]> = {
 }
 
 const messages: Record<string, [string, string]> = {
+  mfa_invalid: ['The verification code or challenge is invalid. Start sign-in again if it expired.',
+    'Le code ou la demande de vérification est invalide. Recommencez la connexion si elle a expiré.'],
+  invalid_reset: ['This reset link is invalid or has expired.', 'Ce lien de réinitialisation est invalide ou a expiré.'],
+  invalid_logo: ['Choose a PNG or JPEG logo under 145 KB.', 'Choisissez un logo PNG ou JPEG de moins de 145 Ko.'],
+  intake_closed: ['New online requests are closed.', 'Les nouvelles demandes en ligne sont fermées.'],
+  service_disabled: ['Choose a service currently available for new deliveries.', 'Choisissez un service actuellement disponible pour les nouvelles livraisons.'],
+  role_in_use: ['Finish or reassign this employee’s active routes before changing their role.',
+    'Terminez ou réaffectez les tournées actives de cette personne avant de modifier son rôle.'],
   invalid_login: ['Check your email and password.', 'Vérifiez votre courriel et votre mot de passe.'],
   sign_in_required: ['Your session has expired. Sign in again.', 'Votre session a expiré. Reconnectez-vous.'],
   invalid_fields: ['Check the highlighted fields and try again.', 'Vérifiez les champs indiqués et réessayez.'],
@@ -149,7 +161,9 @@ export function Badge({ status }: { status: string }) {
 }
 
 export function Brand() {
-  return <span className="brand"><img src="/icon.svg" alt="" width="36" height="36" /><span>Delivery<span className="brand-os"> OS</span></span></span>
+  const { profile }=useContext(BusinessContext)
+  return <span className="brand"><img src={profile?.logo || '/icon.svg'} alt="" width="36" height="36" />
+    {profile?.name ? <span>{profile.name}</span> : <span>Delivery<span className="brand-os"> OS</span></span>}</span>
 }
 
 export function Empty({ title, children }: { title: string; children?: ReactNode }) {

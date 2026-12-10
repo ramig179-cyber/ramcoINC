@@ -1,8 +1,8 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { AlertCircle, ArrowRight, Bell, Box, ClipboardList, Ellipsis, FileSpreadsheet, Globe2, LayoutDashboard, LogOut, MapPin, PackageCheck, Plus,
-  Receipt, RotateCcw, ScanLine, Search, ShieldCheck, Tag, Truck, Webhook, WifiOff } from 'lucide-react'
-import { demoAccounts, demoPassword } from '../shared/config.ts'
+  Receipt, RotateCcw, ScanLine, Search, Settings2, ShieldCheck, Tag, Truck, UserRound, Webhook, WifiOff } from 'lucide-react'
+import { demoAccounts } from '../shared/config.ts'
 import type { Account, Language, OrderDetail, Role } from '../shared/domain.ts'
 import { api, bindRequestAccount, RequestError, useData } from './client.ts'
 import { Dispatch, Driver } from './Dispatch.tsx'
@@ -12,14 +12,19 @@ import { OrderForm, Orders, OrderView } from './Orders.tsx'
 import { Imports } from './ImportOrders.tsx'
 import { Exceptions, GlobalSearch, Returns, Tracking } from './Operations.tsx'
 import { Access, Pricing } from './Settings.tsx'
-import { Brand, Busy, ErrorNote, LanguageContext, Success, useLanguage } from './ui.tsx'
+import { Brand, Busy, BusinessContext, ErrorNote, LanguageContext, Success, useLanguage } from './ui.tsx'
 import { Warehouse } from './Warehouse.tsx'
 import { clearDriverData, resumeDriver } from './offline.ts'
 import { LiveTrucks } from './LiveTrucks.tsx'
+import { AccountSessions, AdminVerification, PasswordReset, type LoginChallenge } from './AuthControls.tsx'
+import type { PublicLaunch } from './Marketing.tsx'
 const Notifications = lazy(async () => ({ default: (await import('./Notifications.tsx')).Notifications }))
+const Marketing = lazy(async () => ({ default:(await import('./Marketing.tsx')).Marketing }))
+const SystemSettings = lazy(async () => ({ default:(await import('./SystemSettings.tsx')).SystemSettings }))
+const RetailerSetup = lazy(async () => ({ default:(await import('./RetailerSetup.tsx')).RetailerSetup }))
 
 type Page = 'overview' | 'orders' | 'new' | 'detail' | 'edit' | 'dispatch' | 'pricing' | 'access' | 'driver' | 'scan' | 'warehouse' |
-  'returns' | 'exceptions' | 'search' | 'imports' | 'finance' | 'integrations' | 'notifications'
+  'returns' | 'exceptions' | 'search' | 'imports' | 'finance' | 'integrations' | 'notifications' | 'system' | 'retailer-setup' | 'account'
 
 const home: Record<Role, Page> = { admin: 'overview', retailer: 'overview', driver: 'driver', warehouse: 'warehouse', finance: 'finance' }
 
@@ -37,13 +42,18 @@ function Login({ demo, toggle, signedIn }: { demo: boolean; toggle: () => void; 
   const [error, setError] = useState<unknown>()
   const [invitation, setInvitation] = useState(() => location.pathname === '/invite' ? location.hash.slice(1) : '')
   const [redeemed, setRedeemed] = useState(false)
+  const [challenge,setChallenge]=useState<LoginChallenge>()
   useEffect(() => {
     if (invitation) history.replaceState(null, '', '/invite')
   }, [invitation])
-  async function signIn(email: string, password: string) {
+  async function signIn(email: string, password?: string) {
     if (busy) return
     setBusy(true); setError(undefined)
-    try { signedIn(await api<Account>('/login', 'POST', { email, password })) }
+    try {
+      const result=await api<Account|LoginChallenge>(password===undefined?'/demo/login':'/login','POST',{email,password})
+      if ('challenge' in result) { setChallenge(result);setPassword('') }
+      else signedIn(result)
+    }
     catch (error) { setError(error) } finally { setBusy(false) }
   }
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -58,6 +68,7 @@ function Login({ demo, toggle, signedIn }: { demo: boolean; toggle: () => void; 
   return <div className="login-layout">
     <section className="login-content"><header className="login-top"><Brand /><LanguageButton toggle={toggle} /></header>
       <div className="login-card">
+        {challenge ? <AdminVerification flow={challenge} accept={signedIn} back={()=>setChallenge(undefined)}/> : <>
         <h1>{invitation ? t('Set your password', 'Créez votre mot de passe') : t('Sign in', 'Connexion')}</h1>
         <p>{invitation ? t('This invitation links your account to its assigned role.', 'Cette invitation lie votre compte au rôle attribué.') :
           t('Open your Delivery OS workspace.', 'Ouvrez votre espace Delivery OS.')}</p>
@@ -71,14 +82,17 @@ function Login({ demo, toggle, signedIn }: { demo: boolean; toggle: () => void; 
           <button className="button primary full large-action" disabled={busy}>{busy ? t('Please wait…', 'Veuillez patienter…') :
             invitation ? t('Activate account', 'Activer le compte') : t('Sign in', 'Se connecter')}<ArrowRight size={18}/></button>
         </form>
+        {!invitation && <div className="login-links"><a className="text-button" href="/reset">{t('Forgot password?','Mot de passe oublié?')}</a>
+          <a className="text-button" href="/business">{t('Business website','Site commercial')}</a></div>}
         {demo && !invitation && <section className="demo-accounts">
           <h2>{t('Demo accounts', 'Comptes de démonstration')}</h2>
           <div className="demo-grid">{demoAccounts.map(item => <button key={item.email} className="demo-user" disabled={busy}
-            onClick={() => void signIn(item.email, demoPassword)}>
+            onClick={() => void signIn(item.email)}>
             <span><strong>{item.email.startsWith('camille') ? 'Maison Nordique' : item.email.startsWith('jordan') ? 'Atelier Relais' : label(item.role)}</strong>
               <small>{item.name}</small></span><ArrowRight size={16} />
           </button>)}</div>
         </section>}
+        </>}
       </div>
     </section>
     <aside className="login-visual"><div className="login-visual-grid" aria-hidden="true">
@@ -111,6 +125,7 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
     { page: 'integrations', name: t('Integrations', 'Intégrations'), icon: Webhook, secondary: true },
     { page: 'notifications', name: t('Notifications', 'Notifications'), icon: Bell, secondary: true },
     { page: 'access', name: t('Access', 'Accès'), icon: ShieldCheck, secondary: true },
+    { page: 'system', name: t('System settings', 'Paramètres système'), icon: Settings2, secondary: true },
   ] as const : account.role === 'retailer' ? [
     { page: 'overview', name: t('Overview', 'Aperçu'), icon: LayoutDashboard },
     { page: 'orders', name: t('Deliveries', 'Livraisons'), icon: ClipboardList },
@@ -120,12 +135,16 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
     { page: 'finance', name: t('Invoices', 'Factures'), icon: Receipt, secondary: true },
     { page: 'integrations', name: t('Integrations', 'Intégrations'), icon: Webhook, secondary: true },
     { page: 'notifications', name: t('Notifications', 'Notifications'), icon: Bell, secondary: true },
+    { page: 'retailer-setup', name: t('Retailer setup', 'Configuration détaillant'), icon: Settings2, secondary: true },
   ] as const : account.role === 'driver' ? [
     { page: 'driver', name: t('My routes', 'Mes tournées'), icon: Truck },
     { page: 'scan', name: t('Scan', 'Scanner'), icon: ScanLine },
-  ] as const : account.role === 'finance' ? [{ page: 'finance', name: t('Finance', 'Finances'), icon: Receipt }] as const :
+    { page: 'account', name: t('My account','Mon compte'), icon: UserRound },
+  ] as const : account.role === 'finance' ? [{ page: 'finance', name: t('Finance', 'Finances'), icon: Receipt },
+    { page:'account',name:t('My account','Mon compte'),icon:UserRound }] as const :
     [{ page: 'warehouse', name: t('Warehouse', 'Entrepôt'), icon: Box },
-    { page: 'returns', name: t('Returns', 'Retours'), icon: RotateCcw }] as const
+    { page: 'returns', name: t('Returns', 'Retours'), icon: RotateCcw },
+    { page:'account',name:t('My account','Mon compte'),icon:UserRound }] as const
   const change = () => setRefresh(value => value + 1)
   const navigate = (destination: Page) => {
     setJustCreated(false); setPage(destination); setMoreOpen(false)
@@ -185,6 +204,20 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
     case 'finance': content = <Finance account={account}/>; break
     case 'integrations': content = <Integrations account={account}/>; break
     case 'notifications': content = <Suspense fallback={<Busy/>}><Notifications account={account} openOrder={getOrder} demo={demo}/></Suspense>; break
+    case 'system': {
+      const shortcuts = [
+        { label:t('Retailer pricing and promotions','Tarifs et promotions détaillants'),open:()=>navigate('pricing') },
+        { label:t('Taxes, payment terms and profitability','Taxes, paiement et rentabilité'),open:()=>navigate('finance') },
+        { label:t('Delivery zones and truck capacities','Zones et capacités des camions'),open:()=>navigate('dispatch') },
+        { label:t('Warehouse locations','Emplacements d’entrepôt'),open:()=>navigate('warehouse') },
+        { label:t('Notification templates','Modèles de notification'),open:()=>navigate('notifications') },
+        { label:t('Employee permissions','Autorisations du personnel'),open:()=>navigate('access') },
+      ]
+      content=<Suspense fallback={<Busy/>}><SystemSettings shortcuts={shortcuts}/></Suspense>;break
+    }
+    case 'retailer-setup': content=<Suspense fallback={<Busy/>}><RetailerSetup create={()=>navigate('new')} imports={()=>navigate('imports')}
+      orders={()=>navigate('orders')}/></Suspense>;break
+    case 'account': content=<AccountSessions/>;break
   }
   return <div className="workspace">
     <a className="skip" href="#main">{t('Skip to content', 'Aller au contenu')}</a>
@@ -220,11 +253,16 @@ function Workspace({ account, demo, toggle, signedOut }: { account: Account; dem
 
 export function App() {
   const tracking = location.pathname === '/track'
+  const marketing = /^\/business(?:\/|$)/.test(location.pathname)
+  const reset = location.pathname === '/reset'
+  const privateWorkspace = !(tracking || marketing || reset)
   const [lang, setLang] = useState<Language>(() => localStorage.getItem('delivery-lang') === 'fr' ? 'fr' : 'en')
   const [session, setSession] = useState<Account | null | undefined>(undefined)
   const [error, setError] = useState<unknown>()
   const [configRefresh, refreshConfig] = useState(0)
-  const { data: config } = useData<{ demo: boolean }>(tracking ? null : '/config', configRefresh)
+  const [brandRefresh,refreshBrand]=useState(0)
+  const { data: config } = useData<{ demo: boolean }>(privateWorkspace ? '/config' : null, configRefresh)
+  const { data: publicData }=useData<PublicLaunch>('/public/profile',brandRefresh+configRefresh)
   const signedIn = (account: Account) => {
     const saved = resumeDriver()
     if (saved && saved.id !== account.id) void clearDriverData(saved.id).catch(() => undefined)
@@ -232,7 +270,7 @@ export function App() {
     bindRequestAccount(account.id); setError(undefined); setSession(account)
   }
   useEffect(() => {
-    if (tracking) return
+    if (!privateWorkspace) return
     let active = true
     async function restore() {
       try {
@@ -260,12 +298,18 @@ export function App() {
     const reconnect = () => { refreshConfig(value => value + 1); void restore() }
     window.addEventListener('online', reconnect)
     return () => { active = false; window.removeEventListener('online', reconnect) }
-  }, [tracking])
+  }, [privateWorkspace])
+  useEffect(()=>{
+    const update=()=>refreshBrand(value=>value+1)
+    window.addEventListener('delivery-brand-changed',update)
+    return ()=>window.removeEventListener('delivery-brand-changed',update)
+  },[])
   useEffect(() => { document.documentElement.lang = lang; localStorage.setItem('delivery-lang', lang) }, [lang])
   const toggle = () => setLang(lang === 'en' ? 'fr' : 'en')
-  return <LanguageContext.Provider value={lang}>
-    {tracking ? <Tracking toggle={toggle}/> : session === undefined ? <Busy /> : session ?
+  return <LanguageContext.Provider value={lang}><BusinessContext.Provider value={publicData ?? {}}>
+    {marketing ? <Suspense fallback={<Busy/>}><Marketing data={publicData} toggle={toggle}/></Suspense> :
+      reset ? <PasswordReset toggle={toggle}/> : tracking ? <Tracking toggle={toggle}/> : session === undefined ? <Busy /> : session ?
       <Workspace key={session.id} account={session} demo={Boolean(config?.demo)} toggle={toggle} signedOut={() => { bindRequestAccount(null); setSession(null) }} /> :
       <><ErrorNote error={error} /><Login demo={Boolean(config?.demo)} signedIn={signedIn} toggle={toggle} /></>}
-  </LanguageContext.Provider>
+  </BusinessContext.Provider></LanguageContext.Provider>
 }

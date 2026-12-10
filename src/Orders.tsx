@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect,useState } from 'react'
 import type { FormEvent } from 'react'
 import { ArrowDownRight, ArrowLeft, ArrowRight, Box, CalendarDays, ChevronDown, ChevronRight, Clock3, MapPin, PackageCheck, Pencil, Plus, Printer, Search, Truck } from 'lucide-react'
 import { calculatePrice, services, snapshotRate } from '../shared/config.ts'
 import type { Account, Order, OrderDetail, OrderInput, OrderStatus, Organization, Rate } from '../shared/domain.ts'
+import type { PickupSite } from '../shared/launch.ts'
 import { api, displayDate, money, RequestError, useData } from './client.ts'
 import { DeliveryOperations } from './Operations.tsx'
 import { Badge, Busy, Empty, ErrorNote, Success, useLanguage } from './ui.tsx'
@@ -90,13 +91,20 @@ const blankOrder: OrderInput = {
 }
 
 export function OrderForm({ account, order, back, saved }: { account: Account; order?: OrderDetail; back: () => void; saved: (id: string, created: boolean) => void }) {
-  const { t, lang, label } = useLanguage()
+  const { t, lang, label,business } = useLanguage()
   const { data: organizations = [] } = useData<Organization[]>(account.role === 'admin' && !order ? '/organizations' : null)
+  const { data: retailer }=useData<{ sites:PickupSite[] }>(account.role==='retailer'?'/retailer/profile':null)
+  const sites=retailer?.sites.filter(site=>site.active) ?? []
   const [organization, setOrganization] = useState(order?.organization_id ?? '')
   const [form, setForm] = useState<OrderInput>(order ?? { ...blankOrder, pickup: account.organization ?? '' })
   const [requestId] = useState(() => crypto.randomUUID())
   const [error, setError] = useState<unknown>()
   const [busy, setBusy] = useState(false)
+  const available=services.filter(service=>business.services?.[service].active!==false || order?.service===service)
+  const fallback=available[0]
+  useEffect(()=>{
+    if (!order && fallback && business.services?.[form.service].active===false) setForm(value=>({...value,service:fallback}))
+  },[order,fallback,business.services,form.service])
   const ratesPath = account.role === 'retailer' ? '/rates' : organization ? '/rates?organization=' + organization : null
   const { data: rates, loading: ratesLoading } = useData<{ rates: Rate[]; today: string }>(ratesPath)
   const rate = !ratesLoading && rates?.rates.find(rate => rate.service === form.service)
@@ -140,8 +148,13 @@ export function OrderForm({ account, order, back, saved }: { account: Account; o
             <label className="field">{t('Number of physical pieces', 'Nombre de colis physiques')}<input type="number" min="1" max="30" required
               value={Number.isNaN(form.billable_pieces) ? '' : form.billable_pieces} onChange={e => update('billable_pieces', e.target.valueAsNumber)} /></label>
             <label className="field">{t('Delivery service', 'Service de livraison')}<select value={form.service}
-              onChange={e => update('service', e.target.value as OrderInput['service'])}>{services.map(service => <option key={service} value={service}>{label(service)}</option>)}</select></label>
+              onChange={e => update('service', e.target.value as OrderInput['service'])}>{available.map(service => <option key={service} value={service}>{label(service)}</option>)}</select></label>
           </div>
+          {sites.length>0 && <label className="field">{t('Saved pickup location','Lieu de ramassage enregistré')}<select defaultValue="" onChange={e=>{
+            const site=sites.find(item=>item.id===e.target.value)
+            if (site) update('pickup',[site.address,site.city,site.postal_code].join(', ').slice(0,120))
+          }}><option value="">{t('Choose a saved pickup','Choisir un lieu enregistré')}</option>
+            {sites.map(site=><option key={site.id} value={site.id}>{site.name}</option>)}</select></label>}
           {field('pickup', t('Pickup location', 'Lieu de ramassage'), true, 'text', 120)}
           <label className="field">{t('Delivery path', 'Parcours de livraison')}<select aria-label={t('Delivery path', 'Parcours de livraison')}
             value={form.fulfillment_path ?? 'direct'} onChange={e => update('fulfillment_path', e.target.value as OrderInput['fulfillment_path'])}>
@@ -162,7 +175,8 @@ export function OrderForm({ account, order, back, saved }: { account: Account; o
         <div className="definition total"><span>{t('Estimate before taxes', 'Estimation avant taxes')}</span><strong>{shownPrice === null ? '—' : money(shownPrice, lang)}</strong></div>
         {!order && rate && rates && snapshotRate(rate, rates.today).promotion_applied && <span className="badge">{t('Promotion applied', 'Promotion appliquée')}</span>}
         <ErrorNote error={error} />
-        <button className="button primary full" disabled={busy}><span>{busy ? t('Saving…', 'Enregistrement…') : order ? t('Save changes', 'Enregistrer') : t('Create & print labels', 'Créer et imprimer')}</span>{order ? <ArrowRight size={18} /> : <Printer size={18} />}</button>
+        {!available.length && <p>{t('No delivery service is currently available.','Aucun service de livraison n’est disponible.')}</p>}
+        <button className="button primary full" disabled={busy || !available.length}><span>{busy ? t('Saving…', 'Enregistrement…') : order ? t('Save changes', 'Enregistrer') : t('Create & print labels', 'Créer et imprimer')}</span>{order ? <ArrowRight size={18} /> : <Printer size={18} />}</button>
       </aside>
     </form>
   </>

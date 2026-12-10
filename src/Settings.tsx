@@ -125,8 +125,12 @@ export function Access({ account }: { account: Account }) {
             <option value="">{t('Choose a retailer', 'Choisir un détaillant')}</option>{organizations.map(org => <option key={org.id} value={org.id}>{org.name}</option>)}</select></label>}
           <button className="button primary" disabled={busy}>{t('Create invitation', 'Créer l’invitation')}</button>
         </form>
-        {url && <div className="inset"><p>{t('This single-use invitation expires in 48 hours.', 'Cette invitation à usage unique expire dans 48 heures.')}</p>
-          <label className="field">{t('Invitation link', 'Lien d’invitation')}<input readOnly value={url} onFocus={e => e.target.select()} /></label>
+        {url && <div className="inset"><p>{url.includes('/reset#') ?
+          t('Share this single-use reset link with the verified account holder. It expires in 30 minutes.',
+            'Remettez ce lien à usage unique à la personne vérifiée. Il expire dans 30 minutes.') :
+          t('This single-use invitation expires in 48 hours.', 'Cette invitation à usage unique expire dans 48 heures.')}</p>
+          <label className="field">{url.includes('/reset#') ? t('Password reset link','Lien de réinitialisation') : t('Invitation link', 'Lien d’invitation')}
+            <input readOnly value={url} onFocus={e => e.target.select()} /></label>
           <button className="button outline" onClick={() => void navigator.clipboard.writeText(url).then(() => setCopied(true)).catch(() => setError(new RequestError('server_error')))}><Copy size={16}/>{copied ? t('Copied', 'Copié') : t('Copy link', 'Copier le lien')}</button></div>}
       </section>
       <section className="panel form-section"><h2>{t('Retailers and trucks', 'Détaillants et camions')}</h2>
@@ -139,14 +143,38 @@ export function Access({ account }: { account: Account }) {
       </section>
     </div>
     <section className="panel form-section timeline-panel"><h2>{t('User accounts', 'Comptes utilisateurs')}</h2>
-      {loading && !users.length ? <Busy /> : users.map(user => <div className="piece-row" key={user.id}><div><strong>{user.name}</strong>
+      {loading && !users.length ? <Busy /> : users.map(user => <div className="piece-row user-account-row" key={user.id}><div><strong>{user.name}</strong>
         <span>{label(user.role)} · {user.email} · {user.active ? t('Active', 'Actif') : t('Inactive', 'Inactif')}</span></div>
         {user.id !== account.id && (confirmation === user.id ?
           <div className="actions"><button className="button primary compact" disabled={busy} onClick={() => void run(async () => {
             await api('/accounts/' + user.id, 'PATCH', { active: !user.active }); setConfirmation('')
           })}>{t('Confirm', 'Confirmer')}</button><button className="button outline compact" onClick={() => setConfirmation('')}>{t('Cancel', 'Annuler')}</button></div> :
           <button className="button outline compact" disabled={busy} onClick={() => setConfirmation(user.id)}>
-            {user.active ? t('Deactivate', 'Désactiver') : t('Reactivate', 'Réactiver')}</button>)}</div>)}
+            {user.active ? t('Deactivate', 'Désactiver') : t('Reactivate', 'Réactiver')}</button>)}
+        {user.active && user.role!=='admin' && <details className="account-tools"><summary>{t('Recovery and role','Récupération et rôle')}</summary>
+          <form className="section-form" onSubmit={event=>{
+            event.preventDefault()
+            const values=new FormData(event.currentTarget)
+            void run(async ()=>{
+              const { token }=await api<{token:string}>('/accounts/'+user.id+'/reset','POST',{reason:values.get('reason')})
+              setUrl(location.origin+'/reset#'+token);setCopied(false)
+            })
+          }}>
+            <label className="field">{t('Verified identity and recovery reason','Identité vérifiée et motif de récupération')}
+              <input name="reason" required minLength={3} maxLength={500}/></label>
+            <button className="button outline compact" disabled={busy}>{t('Create verified reset link','Créer un lien de récupération vérifié')}</button>
+          </form>
+          {['driver','warehouse','finance'].includes(user.role) && <form className="section-form" onSubmit={event=>{
+            event.preventDefault()
+            const values=new FormData(event.currentTarget)
+            void run(async ()=>{await api('/accounts/'+user.id+'/role','PATCH',Object.fromEntries(values))})
+          }}>
+            <label className="field">{t('Employee role','Rôle de l’employé')}<select name="role" defaultValue={user.role}>
+              {(['driver','warehouse','finance'] as const).map(role=><option value={role} key={role}>{label(role)}</option>)}</select></label>
+            <label className="field">{t('Reason','Motif')}<input name="reason" required minLength={3} maxLength={500}/></label>
+            <button className="button outline compact" disabled={busy}>{t('Save employee role','Enregistrer le rôle')}</button>
+          </form>}
+        </details>}</div>)}
     </section>
   </>
 }

@@ -4,6 +4,7 @@ import type { Order, OrderDetail, OrderEvent, OrderInput, Package, Rate, RateInp
 import { one, rows, withActor } from './db.ts'
 import type { Actor, Database, Queryable } from './db.ts'
 import { ApiError, requireRole } from './errors.ts'
+import { ensureService } from './launch.ts'
 
 const orderFields = `o.id, o.organization_id, org.name AS organization, o.reference, o.status,
   o.external_reference, o.recipient, o.phone, o.email, o.street, o.unit, o.city, o.postal_code, o.pickup,
@@ -57,7 +58,8 @@ export function resolveOrganization(actor: Actor, organizationId?: string) {
 async function currentRate(tx: Queryable, organizationId: string, service: Service) {
   const rate = await one<Rate>(tx, `SELECT service, version, base_cents, included_pieces, extra_cents, promotion, volume_tiers
     FROM rates WHERE organization_id = $1 AND service = $2 ORDER BY version DESC LIMIT 1`, [organizationId, service])
-  return rate ?? defaultRates[service]
+  return rate ?? await one<Rate>(tx,`SELECT service,version,base_cents,included_pieces,extra_cents,promotion,volume_tiers
+    FROM launch_default_rates WHERE service=$1`,[service]) ?? defaultRates[service]
 }
 
 export function getRates(db: Database, actor: Actor, organizationId?: string) {
@@ -116,6 +118,7 @@ export async function insertOrder(tx: Queryable, actor: Actor, tenant: string, r
   const existing = await one<{ id: string; reference: string }>(tx,
     'SELECT id, reference FROM orders WHERE organization_id = $1 AND request_id = $2', [tenant, requestId])
   if (existing) return existing
+  await ensureService(tx,form.service)
   if (!await one(tx, 'SELECT 1 FROM organizations WHERE id = $1', [tenant])) throw new ApiError(404, 'not_found')
   const rate = snapshotRate(await currentRate(tx, tenant, form.service), localDate())
   const price = calculatePrice(rate, form.billable_pieces)
@@ -151,6 +154,7 @@ export function updateOrder(db: Database, actor: Actor, orderId: string, version
       "SELECT id FROM packages WHERE order_id = $1 AND status NOT IN ('expected', 'voided') LIMIT 1", [orderId])) {
       throw new ApiError(409, 'custody_locked')
     }
+    if (old.service !== form.service) await ensureService(tx,form.service)
     const rate = old.service === form.service ? old.rate_snapshot : snapshotRate(await currentRate(tx, old.organization_id, form.service), localDate())
     const price = calculatePrice(rate, form.billable_pieces)
     const assignments = inputFields.map((field, index) => '"' + field + '" = $' + (index + 4)).join(', ')
@@ -159,8 +163,8 @@ export function updateOrder(db: Database, actor: Actor, orderId: string, version
     await tx.query('UPDATE order_items SET description = $2, billable_pieces = $3 WHERE order_id = $1',
       [orderId, form.description, form.billable_pieces])
     await resizePackages(tx, old, form.billable_pieces)
-    const changes = Object.fromEntries(changed.map(field => [field, { before: old[field], after: values[field] }]))
-    await appendEvent(tx, actor.id, orderId, 'edited', { details: { changes } })
+    await appendEvent(tx, actor.id, orderId, 'edited', { details: { fields: changed,
+      price_cents: { before:old.price_cents,after:price } } })
     return readOrder(tx, actor, orderId)
   })
 }

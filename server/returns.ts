@@ -21,7 +21,8 @@ export async function listReturns(tx: Queryable, orderId: string | null) {
 export function requestReturn(db: Database, actor: Actor, orderId: string, form: z.infer<typeof returnInput>) {
   requireRole(actor, 'admin', 'retailer')
   return withActor(db, actor, async tx => {
-    const order = await one<{ status: string }>(tx, 'SELECT status FROM orders WHERE id = $1 FOR UPDATE', [orderId])
+    const order = await one<{ status: string; contact_redacted_at: string | null }>(tx,
+      'SELECT status,contact_redacted_at FROM orders WHERE id=$1 FOR UPDATE',[orderId])
     if (!order) throw new ApiError(404, 'not_found')
     const existing = await one<{ id: string; order_id: string }>(tx,
       'SELECT id, order_id FROM return_requests WHERE operation_id = $1', [form.operation_id])
@@ -29,7 +30,7 @@ export function requestReturn(db: Database, actor: Actor, orderId: string, form:
       if (existing.order_id !== orderId) throw new ApiError(409, 'operation_conflict')
       return { id: existing.id }
     }
-    if (!['delivered', 'partial'].includes(order.status)) throw new ApiError(409, 'return_unavailable')
+    if (order.contact_redacted_at || !['delivered', 'partial'].includes(order.status)) throw new ApiError(409, 'return_unavailable')
     const pieces = await rows<{ id: string }>(tx, `SELECT p.id FROM packages p WHERE p.order_id = $1
       AND p.id = ANY($2::uuid[]) AND p.status = 'delivered' AND NOT EXISTS (
         SELECT FROM return_items i JOIN return_requests r ON r.id = i.request_id

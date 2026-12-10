@@ -130,6 +130,7 @@ export function CameraScanner({ detected }: { detected: (code: string) => void }
   const generation = useRef(0)
   const [cameraState, setCameraState] = useState<'off' | 'opening' | 'on'>('off')
   const [error, setError] = useState<'secure' | 'permissions' | null>(null)
+  type NativeDetector = { detect(source:HTMLVideoElement):Promise<{ rawValue:string }[]> }
 
   useEffect(() => () => {
     generation.current++
@@ -158,7 +159,10 @@ export function CameraScanner({ detected }: { detected: (code: string) => void }
         return
       }
       stream.current = media
-      const { default: decodeQr } = await import('jsqr')
+      const Native = (window as Window & { BarcodeDetector?:new(options:{formats:string[]})=>NativeDetector }).BarcodeDetector
+      let native:NativeDetector|undefined
+      try { if (Native) native=new Native({formats:['qr_code']}) } catch { /* The local decoder remains available. */ }
+      const decoder = import('jsqr').catch(() => undefined)
       if (generation.current !== current || !video.current) return
       const element = video.current
       element.srcObject = media
@@ -168,17 +172,27 @@ export function CameraScanner({ detected }: { detected: (code: string) => void }
       const canvas = document.createElement('canvas')
       const context = canvas.getContext('2d', { willReadFrequently: true })
       let lastFrame = 0
-      function read(time: number) {
+      let sample = 0
+      async function read(time: number) {
         if (generation.current !== current) return
-        if (context && element.readyState >= 2 && element.videoWidth && time - lastFrame > 120) {
+        if (element.readyState >= 2 && element.videoWidth && time - lastFrame > (native ? 90 : 120)) {
           lastFrame = time
-          canvas.width = Math.min(element.videoWidth, 760)
-          canvas.height = Math.round(element.videoHeight * canvas.width / element.videoWidth)
-          context.drawImage(element, 0, 0, canvas.width, canvas.height)
-          const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
-          const code = decodeQr(pixels.data, pixels.width, pixels.height, { inversionAttempts: 'dontInvert' })
-          if (code?.data.startsWith('DOS1:') && code.data.length <= 100) {
-            stop(); detected(code.data); return
+          let code:string|undefined
+          if (native && (++sample % 4 || !context)) {
+            try { code=(await native.detect(element)).find(item=>item.rawValue.startsWith('DOS1:'))?.rawValue }
+            catch { native=undefined }
+          } else if (context) {
+            const width=Math.min(element.videoWidth,760)
+            const height=Math.round(element.videoHeight*width/element.videoWidth)
+            if (canvas.width!==width || canvas.height!==height) { canvas.width=width;canvas.height=height }
+            context.drawImage(element,0,0,width,height)
+            const pixels=context.getImageData(0,0,width,height)
+            const decode=await decoder
+            code=decode?.default(pixels.data,width,height,{ inversionAttempts:'dontInvert' })?.data
+          }
+          if (generation.current!==current) return
+          if (code?.startsWith('DOS1:') && code.length<=100) {
+            stop(); detected(code); return
           }
         }
         frame.current = requestAnimationFrame(read)
