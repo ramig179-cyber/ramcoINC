@@ -7,8 +7,8 @@ Delivery OS manages last-mile furniture, appliance, and bulky-goods deliveries. 
 Install Git and Node.js 24 LTS (with npm). Use the pnpm version pinned in `package.json`. If you need GitHub access, ask the repository owner to invite your GitHub account. Run these commands in a terminal.
 
 ```sh
-git clone https://github.com/ramig179-cyber/Delivery-OS.git
-cd Delivery-OS
+git clone https://github.com/ramig179-cyber/ramcoINC.git
+cd ramcoINC
 npm install --global pnpm@11.25.0
 pnpm install --frozen-lockfile
 pnpm build
