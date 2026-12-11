@@ -1,20 +1,25 @@
 # Delivery OS
 
-Delivery OS is a local pilot for last-mile furniture, appliance, and bulky-goods deliveries. Milestone 2 adds operational management to the bilingual workspaces. Milestone 3 adds invoices, credits, recorded payments, retailer integrations and financial reporting. The demo uses fictional records.
+Delivery OS manages last-mile furniture, appliance, and bulky-goods deliveries. It includes bilingual retailer, dispatch, driver, warehouse, and administration workspaces, plus customer tracking, billing, and a business website. The local demo uses fictional records.
 
 ## Open the demo
 
-Use Node.js 24 or newer and pnpm. Run these commands from the project directory.
+Install Git and Node.js 24 LTS (with npm). Use the pnpm version pinned in `package.json`. If you need GitHub access, ask the repository owner to invite your GitHub account. Run these commands in a terminal.
 
-```powershell
+```sh
+git clone https://github.com/ramig179-cyber/Delivery-OS.git
+cd Delivery-OS
+npm install --global pnpm@11.25.0
 pnpm install --frozen-lockfile
 pnpm build
 pnpm start
 ```
 
-Open [Delivery OS](http://127.0.0.1:4173). The server listens on the loopback interface by default and stores the demo in `.data/demo/`. Restarting the server keeps existing orders and routes. Press Ctrl+C in the server terminal to stop it cleanly.
+Open [Delivery OS](http://127.0.0.1:4173) for the app or [the local business website](http://127.0.0.1:4173/business). On first start, the app creates an embedded PostgreSQL database (PGlite), applies migrations, and seeds sample records. A separate database server, API credentials, and paid services are unnecessary for the demo. The server listens on loopback and stores the demo in `.data/demo/`. Restarting keeps your local orders and routes. Press Ctrl+C in the server terminal to stop it cleanly.
 
-For development with automatic reload, run `pnpm dev` and open the same address. Use one server process per data directory. Copy `.env.example` to `.env` if you need a different port, data directory, or private HTTPS preview.
+For development, use `pnpm dev` to serve the app with automatic reload without building first. Use one server process per data directory. If port 4173 is in use or you want a separate demo database, copy `.env.example` to `.env`, update `PORT` or `DATA_DIR`, and restart. Use the new port in your browser. To check that the server can reach its database, open [the readiness endpoint](http://127.0.0.1:4173/health/ready).
+
+Keep `.env`, development databases, database backups, and customer files out of Git. Store local databases and backups under the ignored `.data/` directory or outside the checkout. Use the [operations guide](docs/OPERATIONS.md) for local backup and restore and the [deployment checklist](docs/PRODUCTION-DEPLOYMENT.md) for staging and production configuration. Demo sign-in is intended for the local fictional dataset.
 
 ### Demo accounts
 
@@ -64,7 +69,7 @@ pnpm build
 pnpm test:browser
 ```
 
-The API tests use an isolated PostgreSQL database in memory. The browser suite requires installed Google Chrome. Set `DELIVERY_BROWSER_CHANNEL=msedge` to use Edge or set `DELIVERY_BROWSER_EXECUTABLE` to a custom Chromium executable. The suite uses an isolated server, a simulated camera and GPS position, and an offline reload to test synchronization.
+The API tests use an isolated PostgreSQL database in memory. The browser suite requires installed Google Chrome. Set `DELIVERY_BROWSER_CHANNEL=msedge` to use Edge or set `DELIVERY_BROWSER_EXECUTABLE` to a custom Chromium executable. The suite uses an isolated server, a simulated camera and GPS position, and an offline reload to test synchronization. The optional native PostgreSQL integration test is described in the [production readiness report](docs/PRODUCTION-READINESS.md).
 
 ## Modify the application
 
@@ -74,4 +79,4 @@ The API tests use an isolated PostgreSQL database in memory. The browser suite r
 - `server/app.ts` maps HTTP endpoints. Order, dispatch, label, and authentication logic live in their own modules.
 - `server/migrations/` contains versioned PostgreSQL SQL. Add a new numbered migration for schema changes after the pilot database has been created.
 
-The project uses this local Git repository and a dependency lockfile. It needs no hosted account for development. See the [technical decisions](docs/DECISIONS.md), [pilot operations guide](docs/OPERATIONS.md), and [backlog](docs/BACKLOG.md).
+See the [technical decisions](docs/DECISIONS.md) and [backlog](docs/BACKLOG.md).
